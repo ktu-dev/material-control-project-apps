@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@theme {
+    --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+
+    --color-brand-50: #eef4ff;
+    --color-brand-100: #dbe7ff;
+    --color-brand-600: #1e4496;
+    --color-brand-700: #0f2f6e;
+    --color-brand-900: #061a44;
+    --color-ktu-navy: #181b4a;
+    --color-ktu-red: #e63329;
+}
+
+[x-cloak] {
+    display: none !important;
+}
