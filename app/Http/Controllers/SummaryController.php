@@ -111,6 +111,48 @@ class SummaryController extends Controller
         return back()->with('success', 'Status Hull '.$project->hull_no.' menjadi '.self::STATUSES[$data['status']].'.');
     }
 
+    /* ---------- Print ---------- */
+
+    public function print(Request $request, Project $project): View
+    {
+        $project->load('jenisKapal');
+
+        $revisions = $project->mtoRevisions()->orderBy('revisi')->get();
+        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
+        abort_unless($revision, 404, 'Hull ini belum punya revisi MTO.');
+
+        $allMrs = MaterialRequest::where('project_id', $project->id)
+            ->orderBy('tanggal_request')->orderBy('id')->get();
+
+        // Default: MR terakhir (akumulasi semua request)
+        $selectedMr = $allMrs->firstWhere('id', (int) $request->mr) ?? $allMrs->last();
+        $mrs = $selectedMr
+            ? $allMrs->take($allMrs->search(fn ($m) => $m->id === $selectedMr->id) + 1)->values()
+            : collect();
+
+        $rows = $this->rows($revisions, $revision, $mrs->pluck('id'));
+
+        $status = in_array($request->status, ['BOROS', 'KURANG REQ', 'SESUAI MTO'], true)
+            ? $request->status
+            : null;
+
+        $list = $this->filter($rows, $status);
+
+        // Dari Dashboard: satu material saja
+        if ($materialId = (int) $request->material) {
+            $list = $list->where('material_id', $materialId)->values();
+        }
+
+        // Info tambahan untuk kop print
+        $lokasiNama = Lokasi::find($project->lokasi_id)?->nama_lokasi;
+        $hullStatusLabel = self::STATUSES[$project->status ?? 'open'] ?? 'Open';
+
+        return view('summary.print', compact(
+            'project', 'revision', 'revisions', 'selectedMr', 'list', 'status',
+            'lokasiNama', 'hullStatusLabel'
+        ));
+    }
+
     private function status(float $mto, float $req): string
     {
         return match (true) {

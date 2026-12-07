@@ -7,6 +7,7 @@ use App\Models\Lokasi;
 use App\Models\Material;
 use App\Models\MtoItem;
 use App\Models\MtoRevision;
+use App\Models\Panel;
 use App\Models\Project;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -50,6 +51,9 @@ class MtoController extends Controller
         // Master jenis MTO (untuk tab filter dan modal)
         $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
 
+        // Master panel (untuk dropdown di modal)
+        $panels = Panel::orderBy('nama_panel')->get(['id', 'nama_panel']);
+
         // Tab jenis: kosong = semua jenis
         $jenisId = (int) $request->jenis ?: null;
         if ($jenisId && ! $jenisMtos->contains('id', $jenisId)) {
@@ -69,7 +73,7 @@ class MtoController extends Controller
                 ->pluck('total', 'jenis_mto_id');
 
             $items = $revision->items()
-                ->with(['material', 'jenisMto'])
+                ->with(['material', 'jenisMto', 'panel'])
                 ->when($jenisId, fn ($query) => $query->where('jenis_mto_id', $jenisId))
                 ->when($q !== '', fn ($query) => $query->whereHas('material', fn ($m) => $m
                     ->where('deskripsi', 'like', "%{$q}%")
@@ -88,11 +92,12 @@ class MtoController extends Controller
         $revItems = $revisions->isEmpty()
             ? collect()
             : MtoItem::whereIn('mto_revision_id', $revisions->pluck('id'))
-                ->get(['mto_revision_id', 'jenis_mto_id', 'material_id', 'qty_mto'])
+                ->get(['mto_revision_id', 'jenis_mto_id', 'material_id', 'panel_id', 'qty_mto'])
                 ->groupBy('mto_revision_id')
                 ->map(fn ($group) => $group->map(fn ($i) => [
                     'jenis_mto_id' => (string) $i->jenis_mto_id,
                     'material_id' => (string) $i->material_id,
+                    'panel_id' => (string) $i->panel_id,
                     'qty_mto' => (float) $i->qty_mto,
                 ])->values());
 
@@ -100,7 +105,7 @@ class MtoController extends Controller
             'lokasis', 'lokasiId',
             'projects', 'project', 'revisions', 'revision',
             'jenisMtos', 'jenisId', 'jenisCounts', 'items',
-            'nextRevisi', 'materialOptions', 'revItems'
+            'nextRevisi', 'materialOptions', 'panels', 'revItems'
         ));
     }
 
@@ -119,7 +124,8 @@ class MtoController extends Controller
             'items' => ['required', 'array', 'min:1', 'max:5000'],
             'items.*.jenis_mto_id' => ['required', Rule::in(JenisMto::pluck('id')->all())],
             'items.*.material_id' => ['required', Rule::in(Material::pluck('id')->all())],
-            'items.*.qty_mto' => ['required', 'numeric', 'min:0', 'max:99999999'],
+            'items.*.panel_id' => ['required', Rule::in(Panel::pluck('id')->all())],
+            'items.*.qty_mto' => ['required', 'integer', 'min:0', 'max:99999999'],
         ], [
             'items.required' => 'Tambahkan minimal satu item sebelum menyimpan.',
             'items.min' => 'Tambahkan minimal satu item sebelum menyimpan.',
@@ -127,16 +133,19 @@ class MtoController extends Controller
             'items.*.jenis_mto_id.in' => 'Ada item dengan jenis MTO yang tidak valid.',
             'items.*.material_id.required' => 'Ada item yang materialnya belum dipilih.',
             'items.*.material_id.in' => 'Ada item dengan material yang tidak valid.',
+            'items.*.panel_id.required' => 'Ada item yang panelnya belum dipilih.',
+            'items.*.panel_id.in' => 'Ada item dengan panel yang tidak valid.',
             'items.*.qty_mto.required' => 'Ada item yang qty-nya kosong.',
-            'items.*.qty_mto.numeric' => 'Ada item dengan qty yang bukan angka.',
+            'items.*.qty_mto.integer' => 'Ada item dengan qty yang bukan bilangan bulat.',
         ]);
 
-        // Satu material hanya boleh sekali dalam satu revisi
-        $materialIds = collect($data['items'])->pluck('material_id');
+        // Satu kombinasi material + panel hanya boleh sekali dalam satu revisi
+        $keys = collect($data['items'])
+            ->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
 
-        if ($materialIds->count() !== $materialIds->unique()->count()) {
+        if ($keys->count() !== $keys->unique()->count()) {
             throw ValidationException::withMessages([
-                'items' => 'Ada material yang dipakai lebih dari sekali. Satu material hanya boleh satu baris per revisi.',
+                'items' => 'Ada kombinasi material dan panel yang dipakai lebih dari sekali. Satu material hanya boleh satu baris per panel dalam satu revisi.',
             ]);
         }
 
@@ -155,7 +164,8 @@ class MtoController extends Controller
                 'mto_revision_id' => $revision->id,
                 'jenis_mto_id' => (int) $i['jenis_mto_id'],
                 'material_id' => (int) $i['material_id'],
-                'qty_mto' => $i['qty_mto'],
+                'panel_id' => (int) $i['panel_id'],
+                'qty_mto' => (int) $i['qty_mto'],
                 'created_at' => $now,
                 'updated_at' => $now,
             ])->all();
@@ -185,5 +195,35 @@ class MtoController extends Controller
         $revision->activate();
 
         return back()->with('success', 'Revisi '.$revision->revisi.' sekarang aktif.');
+    }
+
+    public function print(Request $request, MtoRevision $revision): View
+    {
+        $revision->load('project.jenisKapal');
+
+        $jenisId = (int) $request->jenis ?: null;
+
+        $items = $revision->items()
+            ->with(['material', 'jenisMto'])
+            ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
+            ->orderBy('id')
+            ->get()
+            // Material yang sama di beberapa panel dijumlahkan jadi satu baris,
+            // supaya format template (NO / ITEM / QTY) tidak berubah.
+            ->groupBy('material_id')
+            ->map(function ($group) {
+                $first = $group->first();
+                $first->qty_mto = $group->sum(fn ($i) => (float) $i->qty_mto);
+
+                return $first;
+            })
+            ->values();
+
+        return view('mto.print', [
+            'revision' => $revision,
+            'project' => $revision->project,
+            'items' => $items,
+            'jenis' => $jenisId ? JenisMto::find($jenisId) : null,
+        ]);
     }
 }

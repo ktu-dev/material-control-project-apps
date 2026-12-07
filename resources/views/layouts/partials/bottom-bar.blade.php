@@ -1,7 +1,7 @@
 @php
     $bottomMenus = [
         ['Beranda', '/dashboard', 'bi-grid-1x2'],
-        ['Request', '/requests', 'bi-clipboard-check'],
+        ['Request', '/material-requests', 'bi-clipboard-check'],
         ['Summary', '/summary', 'bi-bar-chart-line'],
         ['Breakdown', '/breakdown', 'bi-table'],
     ];

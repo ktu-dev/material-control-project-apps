@@ -72,12 +72,22 @@
                 <p class="text-sm text-slate-500">{{ $items->total() }} item request</p>
             </div>
 
-            @if ($canCreate)
-                <a href="{{ url('/material-requests/create' . ($projectId ? '?project=' . $projectId : '')) }}"
-                    class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-600">
-                    <i class="bi bi-plus-lg"></i> <span class="hidden sm:inline">Request</span> Baru
-                </a>
-            @endif
+            <div class="flex shrink-0 items-center gap-2">
+                @if ($items->total() > 0)
+                    <a href="{{ url('/material-requests/print?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'project' => $projectId, 'panel' => $panelId, 'material' => $materialId, 'dari' => $dari, 'sampai' => $sampai]))) }}"
+                        target="_blank"
+                        class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
+                        <i class="bi bi-printer"></i> Print
+                    </a>
+                @endif
+
+                @if ($canCreate)
+                    <a href="{{ url('/material-requests/create' . ($projectId ? '?project=' . $projectId : '')) }}"
+                        class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand-700 px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-600">
+                        <i class="bi bi-plus-lg"></i> <span class="hidden sm:inline">Request</span> Baru
+                    </a>
+                @endif
+            </div>
         </div>
 
         {{-- Filter: web satu baris, HP tersusun ke bawah --}}

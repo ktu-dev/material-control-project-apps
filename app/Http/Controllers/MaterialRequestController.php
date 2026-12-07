@@ -187,6 +187,57 @@ class MaterialRequestController extends Controller
             ->with('success', 'Request material berhasil dibuat.');
     }
 
+    /* ---------- Print (ikut filter di halaman daftar, tanpa paginasi) ---------- */
+
+    public function print(Request $request): View
+    {
+        $lokasiId = (int) $request->input('lokasi') ?: null;
+        $projectId = (int) $request->input('project') ?: null;
+        $panelId = (int) $request->input('panel') ?: null;
+        $materialId = (int) $request->input('material') ?: null;
+        $dari = $this->cleanDate($request->input('dari'));
+        $sampai = $this->cleanDate($request->input('sampai'));
+
+        if ($dari && $sampai && $dari > $sampai) {
+            [$dari, $sampai] = [$sampai, $dari];
+        }
+
+        $filters = [
+            'project' => $projectId,
+            'panel' => $panelId,
+            'dari' => $dari ? Carbon::parse($dari)->startOfDay()->format('Y-m-d H:i:s') : null,
+            'sampai' => $sampai ? Carbon::parse($sampai)->endOfDay()->format('Y-m-d H:i:s') : null,
+        ];
+
+        $items = RequestItem::query()
+            ->filter($filters)
+            ->when($materialId, fn ($q) => $q->where('request_items.material_id', $materialId))
+            ->when($lokasiId && ! $projectId, fn ($q) => $q->whereHas(
+                'materialRequest.project', fn ($p) => $p->where('lokasi_id', $lokasiId)
+            ))
+            ->with([
+                'materialRequest:id,project_id,created_by,tanggal_request',
+                'materialRequest.project:id,hull_no',
+                'materialRequest.creator:id,username',
+                'material:id,item_code,deskripsi',
+                'panel:id,nama_panel',
+            ])
+            ->orderByDesc('material_requests.tanggal_request')
+            ->orderByDesc('material_requests.id')
+            ->orderBy('request_items.id')
+            ->get();
+
+        // Info untuk kop print
+        $project = $projectId ? Project::with('jenisKapal')->find($projectId) : null;
+        $lokasiNama = Lokasi::find($project?->lokasi_id ?? $lokasiId)?->nama_lokasi;
+        $panel = $panelId ? Panel::find($panelId, ['id', 'nama_panel']) : null;
+        $material = $materialId ? Material::find($materialId, ['id', 'item_code', 'deskripsi']) : null;
+
+        return view('material-requests.print', compact(
+            'items', 'project', 'lokasiNama', 'panel', 'material', 'dari', 'sampai'
+        ));
+    }
+
     /* ---------- Helper ---------- */
 
     private function blankRow(): array

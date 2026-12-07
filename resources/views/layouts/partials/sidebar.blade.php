@@ -8,6 +8,7 @@
             ['MTO', '/mto', 'bi-file-earmark-text', $admin],
             ['Material Request', '/material-requests', 'bi-clipboard-check', $all],
             ['Summary', '/summary', 'bi-bar-chart-line', $all],
+            ['Breakdown', '/breakdown', 'bi-table', $all],
         ],
         'Master Data' => [
             ['Material', '/materials', 'bi-box-seam', $admin],

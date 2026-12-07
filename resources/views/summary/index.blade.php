@@ -18,7 +18,8 @@
         $label = fn($mr) => $lblDate($mr) . ' ' . $lblTime($mr);
         $count = fn($s) => $rows->where('status', $s)->count();
         $status = request('status');
-        $showRevs = $revisions->count() > 1;
+        // Kolom Rev selalu tampil, walaupun baru ada Rev 0
+        $showRevs = $revisions->isNotEmpty();
         $base = [
             'lokasi' => $lokasiId,
             'project' => $project->id ?? null,
@@ -104,10 +105,21 @@
     </style>
 
     <div class="mx-auto max-w-7xl">
-        <div class="mb-4">
-            <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Summary</h1>
-            <p class="mt-1 text-sm text-slate-500">MTO aktif dibandingkan total request per material, lengkap dengan
-                riwayat tiap MR.</p>
+        {{-- Header + tombol Print --}}
+        <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+                <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Summary</h1>
+                <p class="mt-1 text-sm text-slate-500">MTO aktif dibandingkan total request per material, lengkap dengan
+                    riwayat tiap MR.</p>
+            </div>
+
+            @if ($project && $revision && $selectedMr)
+                <a href="{{ url('/summary/' . $project->id . '/print?' . http_build_query(array_filter(['mr' => $selectedMr->id, 'status' => $status, 'material' => request('material')]))) }}"
+                    target="_blank"
+                    class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
+                    <i class="bi bi-printer"></i> Print
+                </a>
+            @endif
         </div>
 
         {{-- Filter: Lokasi -> Hull -> Status hull -> Reset -> Badge status (selalu tampil) --}}
@@ -343,8 +355,8 @@
                                 @if ($showRevs)
                                     @foreach ($revisions as $rv)
                                         @php $act = $rv->id === $revision->id; @endphp
-                                        <th title="{{ $act ? 'Revisi aktif' : '' }}"
-                                            class="w-px whitespace-nowrap bg-slate-50 px-2 py-3 text-right text-[11px] {{ $act ? 'text-emerald-700' : '' }}"
+                                        <th title="Rev {{ $rv->revisi }}{{ $act ? ' (aktif)' : '' }}"
+                                            class="w-px whitespace-nowrap bg-slate-50 px-1.5 py-3 text-center text-[10px] {{ $act ? 'text-emerald-700' : '' }}"
                                             style="border-bottom: {{ $act ? '3px solid #059669' : '1px solid #e2e8f0' }}">
                                             @if ($act)
                                                 {!! $check !!}
@@ -372,7 +384,7 @@
                                         @foreach ($revisions as $rv)
                                             @php $x = $r->revs[$rv->id]; @endphp
                                             <td
-                                                class="w-px whitespace-nowrap border-b border-slate-100 px-2 py-2.5 text-right text-xs text-slate-600 group-hover:bg-slate-50">
+                                                class="w-px whitespace-nowrap border-b border-slate-100 px-1.5 py-2.5 text-center text-[11px] text-slate-500 group-hover:bg-slate-50">
                                                 {{ $fmt($x['mto']) }}
                                             </td>
                                         @endforeach
@@ -400,7 +412,7 @@
                 </div>
                 @if ($showRevs)
                     <p class="mt-2 hidden text-xs text-slate-500 lg:block">
-                        <span class="text-emerald-700">{!! $check !!}</span> Garis hijau = revisi aktif
+                        <span class="text-emerald-700">{!! $check !!}</span> Ceklis hijau = revisi aktif
                         (dipakai untuk status).
                     </p>
                 @endif

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\BreakdownController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\JenisKapalController;
 use App\Http\Controllers\JenisMtoController;
@@ -27,8 +28,12 @@ Route::middleware('auth')->group(function () {
     // Semua role (read-only)
     Route::get('/dashboard', [DashboardController::class, 'index']);
     Route::get('/summary', [SummaryController::class, 'index']);
+    Route::get('/summary/{project}/print', [SummaryController::class, 'print']);
     Route::patch('/summary/{project}/status', [SummaryController::class, 'updateStatus']);
     Route::get('/material-requests', [MaterialRequestController::class, 'index']);
+    Route::get('/mto/revisions/{revision}/print', [MtoController::class, 'print']);
+    Route::get('/breakdown', [BreakdownController::class, 'index']);
+    Route::get('/material-requests/print', [MaterialRequestController::class, 'print']);
 
     // Kelola user: superadmin saja
     Route::middleware('role:superadmin')->group(function () {
@@ -49,7 +54,6 @@ Route::middleware('auth')->group(function () {
         Route::resource('lokasi', LokasiController::class)->except(['show', 'create', 'edit']);
 
         Route::get('/mto', [MtoController::class, 'index']);
-        Route::get('/mto/revisions/create', [MtoController::class, 'create']);
         Route::post('/mto/revisions', [MtoController::class, 'store']);
         Route::post('/mto/revisions/{revision}/activate', [MtoController::class, 'activate']);
 
@@ -57,8 +61,6 @@ Route::middleware('auth')->group(function () {
 
     // Buat request: project + production (superadmin otomatis lolos), store tidak boleh
     Route::middleware('role:project,production')->group(function () {
-        Route::get('/material-requests/materials', [MaterialRequestController::class, 'materials'])
-            ->middleware('throttle:120,1');
         Route::get('/material-requests/create', [MaterialRequestController::class, 'create']);
         Route::post('/material-requests', [MaterialRequestController::class, 'store']);
     });

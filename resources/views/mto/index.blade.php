@@ -20,6 +20,7 @@
             ->map(fn($m) => ['id' => (string) $m->id, 'code' => $m->item_code, 'desc' => $m->deskripsi])
             ->values();
         $jenisList = $jenisMtos->map(fn($j) => ['id' => (string) $j->id, 'nama' => $j->nama_jenis_mto])->values();
+        $panelList = $panels->map(fn($p) => ['id' => (string) $p->id, 'nama' => $p->nama_panel])->values();
         $oldItems = old('items_json') ? (json_decode(old('items_json'), true) ?: null) : null;
         $defaultCopy = $revisions->isNotEmpty() ? (string) $revisions->first()->id : '';
 
@@ -77,6 +78,7 @@
         defaultCopy: @js($defaultCopy),
         materials: @js($materialList),
         jenis: @js($jenisList),
+        panels: @js($panelList),
     })" @keydown.escape.window="openRev = false">
 
         {{-- Header --}}
@@ -86,10 +88,20 @@
                 <p class="mt-1 text-sm text-slate-500">Material Take Off per project, dikelola dalam revisi.</p>
             </div>
             @if ($project)
-                <button type="button" @click="openCreate()"
-                    class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
-                    <i class="bi bi-plus-lg"></i> Revisi Baru
-                </button>
+                <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                    <button type="button" @click="openCreate()"
+                        class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
+                        <i class="bi bi-plus-lg"></i> Revisi Baru
+                    </button>
+
+                    @if ($revision)
+                        <a href="{{ url('/mto/revisions/' . $revision->id . '/print' . ($jenisId ? '?jenis=' . $jenisId : '')) }}"
+                            target="_blank"
+                            class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
+                            <i class="bi bi-printer"></i> Print
+                        </a>
+                    @endif
+                </div>
             @endif
         </div>
 
@@ -256,6 +268,8 @@
                                                 {{ $item->material->item_code }}</p>
                                             <p class="mt-0.5 break-words text-sm font-medium text-slate-900">
                                                 {{ $item->material->deskripsi }}</p>
+                                            <p class="mt-1 text-xs text-slate-500">
+                                                Panel: {{ $item->panel?->nama_panel ?? 'Tanpa panel' }}</p>
                                         </div>
                                         <p class="shrink-0 text-sm font-semibold text-slate-900">
                                             {{ $fmt($item->qty_mto) }}</p>
@@ -270,6 +284,7 @@
                                         <tr>
                                             <th class="px-4 py-2.5">Item Code</th>
                                             <th class="px-4 py-2.5">Material</th>
+                                            <th class="px-4 py-2.5">Panel</th>
                                             <th class="px-4 py-2.5 text-right">Qty MTO</th>
                                         </tr>
                                     </thead>
@@ -279,6 +294,8 @@
                                                 <td class="whitespace-nowrap px-4 py-2.5 font-medium text-slate-900">
                                                     {{ $item->material->item_code }}</td>
                                                 <td class="px-4 py-2.5">{{ $item->material->deskripsi }}</td>
+                                                <td class="px-4 py-2.5 text-slate-600">
+                                                    {{ $item->panel?->nama_panel ?? 'Tanpa panel' }}</td>
                                                 <td
                                                     class="whitespace-nowrap px-4 py-2.5 text-right font-semibold text-slate-900">
                                                     {{ $fmt($item->qty_mto) }}</td>
@@ -355,8 +372,9 @@
                         {{-- Header kolom: hanya tablet/desktop --}}
                         <div
                             class="hidden grid-cols-12 gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 md:grid">
-                            <div class="col-span-6">Material</div>
-                            <div class="col-span-3">Jenis</div>
+                            <div class="col-span-4">Material</div>
+                            <div class="col-span-3">Panel</div>
+                            <div class="col-span-2">Jenis</div>
                             <div class="col-span-2 text-right">Qty</div>
                             <div class="col-span-1"></div>
                         </div>
@@ -366,22 +384,37 @@
                                 <div class="grid grid-cols-12 items-end gap-x-2 gap-y-2 px-3 py-3 md:items-center"
                                     :data-row="row.uid">
                                     {{-- Material --}}
-                                    <div class="col-span-12 md:col-span-6">
+                                    <div class="col-span-12 md:col-span-4">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Material</label>
                                         <select data-mat x-model="row.material_id"
                                             :class="row.err && !row.material_id ? 'border-red-400' : 'border-slate-300'"
                                             class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
                                             <option value="">Pilih material</option>
-                                            <template x-for="m in available(row)" :key="m.id">
+                                            <template x-for="m in materialList" :key="m.id">
                                                 <option :value="m.id" x-text="m.code + ' — ' + m.desc"
                                                     :selected="row.material_id === m.id"></option>
                                             </template>
                                         </select>
                                     </div>
 
+                                    {{-- Panel --}}
+                                    <div class="col-span-12 md:col-span-3">
+                                        <label
+                                            class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Panel</label>
+                                        <select x-model="row.panel_id"
+                                            :class="row.err && !row.panel_id ? 'border-red-400' : 'border-slate-300'"
+                                            class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                                            <option value="">Pilih panel</option>
+                                            <template x-for="p in panelList" :key="p.id">
+                                                <option :value="p.id" x-text="p.nama"
+                                                    :selected="row.panel_id === p.id"></option>
+                                            </template>
+                                        </select>
+                                    </div>
+
                                     {{-- Jenis --}}
-                                    <div class="col-span-7 md:col-span-3">
+                                    <div class="col-span-7 md:col-span-2">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
                                         <select x-model="row.jenis_mto_id"
@@ -453,7 +486,8 @@
             revItems,
             defaultCopy,
             materials,
-            jenis
+            jenis,
+            panels
         }) {
             let seq = 0;
 
@@ -461,6 +495,7 @@
             const newRow = (o = {}) => ({
                 uid: ++seq,
                 material_id: String(o.material_id ?? ''),
+                panel_id: String(o.panel_id ?? ''),
                 jenis_mto_id: String(o.jenis_mto_id ?? ''),
                 qty_mto: o.qty_mto === undefined || o.qty_mto === null || o.qty_mto === '' ?
                     '' : Math.round(Number(o.qty_mto)),
@@ -468,6 +503,7 @@
             });
 
             const byId = Object.fromEntries(materials.map(m => [m.id, m]));
+            const panelById = Object.fromEntries(panels.map(p => [p.id, p]));
             const itemsFor = id => ((revItems && revItems[id]) || []).map(newRow);
 
             return {
@@ -475,8 +511,10 @@
                 copyId: defaultCopy,
                 rows: [],
                 formError: '',
-                // Daftar jenis harus ada di objek ini supaya terbaca oleh x-for di template
+                // Daftar ini harus ada di objek supaya terbaca oleh x-for di template
                 jenisList: jenis,
+                panelList: panels,
+                materialList: materials,
 
                 init() {
                     // Kalau validasi server gagal, pulihkan isi baris yang tadi diketik
@@ -498,26 +536,17 @@
                     if (this.rows.length === 0) this.rows.push(newRow());
                 },
 
-                // Material yang belum dipakai di baris lain (satu material hanya sekali per revisi).
-                // Material yang sedang dipilih di baris ini tetap ikut tampil.
-                available(row) {
-                    const used = new Set();
-                    this.rows.forEach(r => {
-                        if (r !== row && r.material_id) used.add(r.material_id);
-                    });
-                    return materials.filter(m => !used.has(m.id));
-                },
-
                 isQtyOk(q) {
                     return q !== '' && q !== null && Number.isInteger(q) && q >= 0;
                 },
 
                 isBlank(r) {
-                    return !r.material_id && !r.jenis_mto_id && (r.qty_mto === '' || r.qty_mto === null);
+                    return !r.material_id && !r.panel_id && !r.jenis_mto_id &&
+                        (r.qty_mto === '' || r.qty_mto === null);
                 },
 
                 isComplete(r) {
-                    return r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto);
+                    return r.material_id && r.panel_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto);
                 },
 
                 filledRows() {
@@ -528,15 +557,17 @@
                     return JSON.stringify(this.rows.filter(r => this.isComplete(r)).map(r => ({
                         jenis_mto_id: r.jenis_mto_id,
                         material_id: r.material_id,
+                        panel_id: r.panel_id,
                         qty_mto: r.qty_mto,
                     })));
                 },
 
                 addRow() {
-                    // Jenis baris sebelumnya dipakai lagi supaya input berikutnya lebih cepat
+                    // Jenis dan panel baris sebelumnya dipakai lagi supaya input berikutnya lebih cepat
                     const last = this.rows[this.rows.length - 1];
                     const row = newRow({
-                        jenis_mto_id: last ? last.jenis_mto_id : ''
+                        jenis_mto_id: last ? last.jenis_mto_id : '',
+                        panel_id: last ? last.panel_id : ''
                     });
                     this.rows.push(row);
                     this.$nextTick(() => {
@@ -571,21 +602,23 @@
                         e.preventDefault();
                         bad.forEach(r => r.err = true);
                         this.formError =
-                            'Ada baris yang belum lengkap atau qty bukan bilangan bulat (material, jenis, dan qty wajib diisi).';
+                            'Ada baris yang belum lengkap atau qty bukan bilangan bulat (material, panel, jenis, dan qty wajib diisi).';
                         return;
                     }
 
-                    // Pengaman: satu material hanya boleh satu baris
+                    // Pengaman: satu kombinasi material + panel hanya boleh satu baris
                     const seen = new Set();
                     for (const r of filled) {
-                        if (seen.has(r.material_id)) {
+                        const key = r.material_id + '-' + r.panel_id;
+                        if (seen.has(key)) {
                             e.preventDefault();
                             r.err = true;
-                            this.formError = 'Material ' + byId[r.material_id].code +
+                            this.formError = 'Material ' + byId[r.material_id].code + ' di panel ' +
+                                panelById[r.panel_id].nama +
                                 ' muncul lebih dari sekali. Hapus salah satu barisnya.';
                             return;
                         }
-                        seen.add(r.material_id);
+                        seen.add(key);
                     }
                 },
             };
