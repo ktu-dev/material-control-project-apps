@@ -10,8 +10,8 @@
             'h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10';
         $cell = 'min-w-[7.5rem] flex-1';
         $me = auth()->user();
-        $canEdit = fn($mr) => $me->role === 'superadmin' ||
-            (in_array($me->role, ['project', 'production']) && (int) $mr->created_by === (int) $me->id);
+        $canEdit = fn($mr) => $me->role === 'project';
+        $showAksi = $me->role === 'project';
     @endphp
 
     {{-- Filter: HP tersusun ke bawah (1 kolom), web tetap satu baris --}}
@@ -77,13 +77,13 @@
 
             <div class="flex shrink-0 items-center gap-2">
                 @if ($me->role === 'superadmin')
-                    <a href="{{ url('/material-requests/approvals') }}"
+                    <button type="button" onclick="document.getElementById('approvalModal').showModal()"
                         class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
                         <i class="bi bi-check2-square"></i> Approval
                         @if ($pendingCount)
                             <span class="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{{ $pendingCount }}</span>
                         @endif
-                    </a>
+                    </button>
                 @endif
 
                 @if ($items->total() > 0)
@@ -227,6 +227,9 @@
                                 <th class="whitespace-nowrap px-4 py-3">Panel</th>
                                 <th class="px-4 py-3">Remark</th>
                                 <th class="whitespace-nowrap px-4 py-3">Oleh</th>
+                                @if ($showAksi)
+                                    <th class="whitespace-nowrap px-4 py-3">Aksi</th>
+                                @endif
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
@@ -238,12 +241,6 @@
                                         @if (in_array($mr->id, $pendingIds))
                                             <span
                                                 class="ml-1 rounded bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800">Pending</span>
-                                        @endif
-                                        @if ($canEdit($mr))
-                                            <a href="{{ url('/material-requests/' . $mr->id . '/edit') }}"
-                                                class="ml-2 text-slate-400 hover:text-slate-800" title="Edit">
-                                                <i class="bi bi-pencil-square"></i>
-                                            </a>
                                         @endif
                                     </td>
                                     <td class="whitespace-nowrap px-4 py-3">
@@ -267,6 +264,16 @@
                                     <td class="px-4 py-3 text-slate-500">{{ $item->remark ?? '-' }}</td>
                                     <td class="whitespace-nowrap px-4 py-3 text-slate-600">
                                         {{ $mr->creator->username ?? '-' }}</td>
+                                    @if ($showAksi)
+                                        <td class="whitespace-nowrap px-4 py-3">
+                                            @if ($canEdit($mr))
+                                                <a href="{{ url('/material-requests/' . $mr->id . '/edit') }}"
+                                                    class="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-800 hover:underline">
+                                                    <i class="bi bi-pencil-square"></i> Edit
+                                                </a>
+                                            @endif
+                                        </td>
+                                    @endif
                                 </tr>
                             @endforeach
                         </tbody>
@@ -279,4 +286,142 @@
             {{ $items->links() }}
         </div>
     </div>
-@endsection
+
+    {{-- Pop up approval (superadmin): satu kartu per invoice --}}
+    @if ($me->role === 'superadmin')
+        <dialog id="approvalModal" class="m-auto w-[95vw] max-w-4xl rounded-xl p-0 shadow-xl backdrop:bg-slate-900/50">
+            <div class="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+                <h2 class="text-base font-semibold text-slate-900">Approval Perubahan Request
+                    <span class="ml-1 text-sm font-normal text-slate-500">({{ $pendingEdits->count() }} menunggu)</span>
+                </h2>
+                <button type="button" onclick="document.getElementById('approvalModal').close()"
+                    class="text-slate-400 hover:text-slate-800" aria-label="Tutup">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </div>
+
+            <div class="max-h-[75vh] space-y-4 overflow-y-auto bg-slate-50 p-4">
+                @if (session('success'))
+                    <div class="rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
+                        {{ session('success') }}
+                    </div>
+                @endif
+
+                @forelse ($pendingEdits as $edit)
+                    @php
+                        $emr = $edit->materialRequest;
+                        $sections = [
+                            [
+                                'title' => 'Sebelum',
+                                'date' => $edit->old_tanggal_request,
+                                'rows' => $edit->old_items ?? [],
+                                'tone' => 'text-slate-500',
+                            ],
+                            [
+                                'title' => 'Sesudah',
+                                'date' => $edit->tanggal_request,
+                                'rows' => $edit->items ?? [],
+                                'tone' => 'text-blue-700',
+                            ],
+                        ];
+                    @endphp
+                    <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+                        <div class="border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                            <p class="text-sm font-bold text-brand-700">
+                                {{ $emr->no_invoice ?? '-' }}
+                                <span class="ml-1 font-medium text-slate-500">&middot; Hull
+                                    {{ $emr->project->hull_no ?? '-' }}</span>
+                            </p>
+                            <p class="text-xs text-slate-500">
+                                Diajukan oleh <strong>{{ $edit->requester->username ?? '-' }}</strong>
+                                &middot; {{ $edit->created_at->format('d M Y H:i') }}
+                            </p>
+                        </div>
+
+                        <div class="grid grid-cols-1 gap-3 p-3 md:grid-cols-2">
+                            @foreach ($sections as $sec)
+                                <div class="min-w-0">
+                                    <p class="mb-1 text-xs font-semibold uppercase tracking-wider {{ $sec['tone'] }}">
+                                        {{ $sec['title'] }}
+                                        <span class="ml-1 font-normal normal-case text-slate-400">
+                                            {{ $sec['date'] ? $sec['date']->format('d M Y H:i') : '-' }}</span>
+                                    </p>
+                                    <div class="overflow-x-auto rounded-lg border border-slate-200">
+                                        <table class="w-full divide-y divide-slate-200 text-xs">
+                                            <thead class="bg-slate-50 text-left font-semibold text-slate-500">
+                                                <tr>
+                                                    <th class="px-2 py-1.5">Material</th>
+                                                    <th class="px-2 py-1.5 text-right">Qty</th>
+                                                    <th class="px-2 py-1.5">Panel</th>
+                                                    <th class="px-2 py-1.5">Remark</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody class="divide-y divide-slate-100">
+                                                @forelse ($sec['rows'] as $row)
+                                                    @php $m = $editMaterials[$row['material_id']] ?? null; @endphp
+                                                    <tr>
+                                                        <td class="px-2 py-1.5">
+                                                            <span
+                                                                class="font-medium text-slate-900">{{ $m->item_code ?? '-' }}</span>
+                                                            <span
+                                                                class="block text-slate-500">{{ $m->deskripsi ?? '' }}</span>
+                                                        </td>
+                                                        <td
+                                                            class="whitespace-nowrap px-2 py-1.5 text-right font-semibold text-slate-900">
+                                                            {{ $fmt($row['qty']) }}</td>
+                                                        <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                                                            {{ $editPanels[$row['panel_id']] ?? '-' }}</td>
+                                                        <td class="px-2 py-1.5 text-slate-500">{{ $row['remark'] ?? '-' }}
+                                                        </td>
+                                                    </tr>
+                                                @empty
+                                                    <tr>
+                                                        <td colspan="4" class="px-2 py-3 text-center text-slate-400">
+                                                            Tidak ada item</td>
+                                                    </tr>
+                                                @endforelse
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+
+                        <div
+                            class="flex flex-col gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                            <form method="POST"
+                                action="{{ url('/material-requests/approvals/' . $edit->id . '/reject') }}"
+                                class="flex min-w-0 flex-1 items-center gap-2">
+                                @csrf
+                                <input type="text" name="review_note" maxlength="255"
+                                    placeholder="Catatan penolakan (opsional)" class="{{ $ctl }}">
+                                <button type="submit"
+                                    class="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-red-200 bg-white px-3 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50">
+                                    <i class="bi bi-x-lg"></i> Tolak
+                                </button>
+                            </form>
+
+                            <form method="POST"
+                                action="{{ url('/material-requests/approvals/' . $edit->id . '/approve') }}"
+                                onsubmit="return confirm('Setujui perubahan {{ $emr->no_invoice }}? Semua item invoice ini akan diganti.')">
+                                @csrf
+                                <button type="submit"
+                                    class="inline-flex h-9 w-full items-center justify-center gap-1 rounded-md bg-brand-700 px-4 text-xs font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
+                                    <i class="bi bi-check-lg"></i> Setujui
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                    @empty
+                        <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
+                    @endforelse
+                </div>
+            </dialog>
+
+            @if (session('open_approval'))
+                <script>
+                    document.getElementById('approvalModal').showModal();
+                </script>
+            @endif
+        @endif
+    @endsection

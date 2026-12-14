@@ -4,11 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\Lokasi;
 use App\Models\Material;
+use App\Models\MaterialRequest;
 use App\Models\MtoRevision;
 use App\Models\Panel;
 use App\Models\Project;
+use App\Models\RequestItem;
 use Illuminate\Http\Request;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -23,12 +24,31 @@ class BreakdownController extends Controller
         $q = trim((string) $request->q);
         $status = in_array($request->status, self::STATUSES, true) ? $request->status : null;
 
+        // Status hull (open/ongoing/closed) dipakai bersama dengan Summary
+        $hullStatuses = SummaryController::STATUSES;
+
+        // Filter status hull: kosong = open + ongoing
+        $hullStatus = array_key_exists((string) $request->hull_status, $hullStatuses)
+            ? $request->hull_status
+            : null;
+
+        // Link ke hull yang sudah closed (mis. dari halaman lain) tetap bisa dibuka
+        if (! $hullStatus && $request->project
+            && Project::whereKey((int) $request->project)->where('status', 'closed')->exists()) {
+            $hullStatus = 'closed';
+        }
+
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
         $panels = Panel::orderBy('nama_panel')->get(['id', 'nama_panel']);
 
-        // Hull di dropdown mengikuti lokasi
+        // Hull di dropdown mengikuti lokasi dan status hull (default: open + ongoing)
         $projects = Project::query()
             ->when($lokasiId, fn ($q2) => $q2->where('lokasi_id', $lokasiId))
+            ->when(
+                $hullStatus,
+                fn ($q2) => $q2->where('status', $hullStatus),
+                fn ($q2) => $q2->whereIn('status', ['open', 'ongoing'])
+            )
             ->orderBy('hull_no')
             ->get();
 
@@ -36,55 +56,66 @@ class BreakdownController extends Controller
         $project = $projects->firstWhere('id', (int) $request->project)
             ?? $projects->sortByDesc('id')->first();
 
-        // Hanya revisi aktif tipe BREAKDOWN (Actual tidak ikut)
-        $revision = $project
+        // Hanya revisi tipe BREAKDOWN (Actual tidak ikut). Status mengacu ke revisi aktif.
+        $revisions = $project
             ? MtoRevision::where('project_id', $project->id)
                 ->tipe(MtoRevision::BREAKDOWN)
-                ->where('is_active', true)
-                ->first()
-            : null;
+                ->orderBy('revisi')
+                ->get()
+            : collect();
+        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
 
         $all = collect();
+        $allMrs = collect();
+        $mrs = collect();
+        $selectedMr = null;
 
         if ($project && $revision) {
-            // MTO per [panel][material]
-            $mtoRows = DB::table('mto_items')
-                ->where('mto_revision_id', $revision->id)
-                ->groupBy('panel_id', 'material_id')
-                ->selectRaw('panel_id, material_id, SUM(qty_mto) as total')
-                ->get();
+            // Tab MR: default MR terakhir (akumulasi semua request), sama seperti Summary
+            $allMrs = MaterialRequest::where('project_id', $project->id)
+                ->orderBy('tanggal_request')->orderBy('id')->get();
 
-            // Request per [panel][material]
-            $reqRows = DB::table('request_items')
-                ->join('material_requests', 'material_requests.id', '=', 'request_items.material_request_id')
-                ->where('material_requests.project_id', $project->id)
-                ->groupBy('request_items.panel_id', 'request_items.material_id')
-                ->selectRaw('request_items.panel_id as panel_id, request_items.material_id as material_id, SUM(request_items.qty) as total')
-                ->get();
+            $selectedMr = $allMrs->firstWhere('id', (int) $request->mr) ?? $allMrs->last();
 
-            // Tanggal MR per [panel][material], untuk kolom "Tanggal MR"
-            $mrDates = DB::table('request_items')
-                ->join('material_requests', 'material_requests.id', '=', 'request_items.material_request_id')
-                ->where('material_requests.project_id', $project->id)
-                ->orderBy('material_requests.tanggal_request')
-                ->get(['request_items.panel_id', 'request_items.material_id', 'material_requests.tanggal_request'])
-                ->groupBy(fn ($r) => (int) $r->panel_id.'-'.$r->material_id)
-                ->map(fn ($g) => $g->map(fn ($r) => Carbon::parse($r->tanggal_request)->format('d M'))
-                    ->unique()->values()->all());
-
-            $mto = [];
-            foreach ($mtoRows as $r) {
-                $mto[(int) $r->panel_id.'-'.$r->material_id] = (float) $r->total;
+            if ($selectedMr) {
+                $idx = $allMrs->search(fn ($m) => $m->id === $selectedMr->id);
+                $mrs = $allMrs->take($idx + 1)->values();
             }
+
+            // MTO per revisi, per [panel][material]
+            $mtoRows = DB::table('mto_items')
+                ->whereIn('mto_revision_id', $revisions->pluck('id'))
+                ->groupBy('mto_revision_id', 'panel_id', 'material_id')
+                ->selectRaw('mto_revision_id, panel_id, material_id, SUM(qty_mto) as total')
+                ->get();
+
+            // Request akumulasi sampai MR terpilih, per [panel][material] dan per MR
+            $items = RequestItem::query()
+                ->whereIn('material_request_id', $mrs->pluck('id'))
+                ->get(['panel_id', 'material_id', 'material_request_id', 'qty']);
+
+            $mtoByRev = [];
+            foreach ($mtoRows as $r) {
+                $mtoByRev[$r->mto_revision_id][(int) $r->panel_id.'-'.$r->material_id] = (float) $r->total;
+            }
+            $mto = $mtoByRev[$revision->id] ?? [];
+
             $req = [];
-            foreach ($reqRows as $r) {
-                $req[(int) $r->panel_id.'-'.$r->material_id] = (float) $r->total;
+            $hist = [];
+            foreach ($items as $i) {
+                $key = (int) $i->panel_id.'-'.$i->material_id;
+                $req[$key] = ($req[$key] ?? 0) + (float) $i->qty;
+                $hist[$key][$i->material_request_id] = ($hist[$key][$i->material_request_id] ?? 0) + (float) $i->qty;
             }
 
             $materials = Material::get(['id', 'item_code', 'deskripsi'])->keyBy('id');
             $panelNames = $panels->pluck('nama_panel', 'id');
 
-            foreach (collect(array_keys($mto))->merge(array_keys($req))->unique() as $key) {
+            $keys = collect($mtoByRev)->flatMap(fn ($m) => array_keys($m))
+                ->merge(array_keys($req))
+                ->unique();
+
+            foreach ($keys as $key) {
                 [$pid, $mid] = array_map('intval', explode('-', $key));
 
                 if (! isset($materials[$mid])) {
@@ -93,6 +124,12 @@ class BreakdownController extends Controller
 
                 $m = round($mto[$key] ?? 0, 3);
                 $r = round($req[$key] ?? 0, 3);
+
+                // MTO tiap revisi (untuk kolom Rev)
+                $revs = [];
+                foreach ($revisions as $rev) {
+                    $revs[$rev->id] = round($mtoByRev[$rev->id][$key] ?? 0, 3);
+                }
 
                 $all->push((object) [
                     'panel_id' => $pid,
@@ -104,7 +141,8 @@ class BreakdownController extends Controller
                     'qty_req' => $r,
                     'sisa' => round($m - $r, 3),
                     'status' => $this->status($m, $r),
-                    'mr' => $mrDates[$key] ?? [],
+                    'revs' => $revs,
+                    'hist' => array_map(fn ($v) => round($v, 3), $hist[$key] ?? []),
                 ]);
             }
         }
@@ -124,15 +162,13 @@ class BreakdownController extends Controller
             ->sortBy([['panel', 'asc'], ['item_code', 'asc']])
             ->values();
 
-        // Dikelompokkan per panel untuk tampilan
-        $groups = $list->groupBy('panel');
-
         $statuses = self::STATUSES;
 
         return view('breakdown.index', compact(
-            'lokasis', 'lokasiId', 'projects', 'project', 'revision',
+            'lokasis', 'lokasiId', 'projects', 'project', 'revision', 'revisions',
             'panels', 'panelId', 'status', 'statuses', 'q',
-            'groups', 'counts'
+            'list', 'counts', 'hullStatus', 'hullStatuses',
+            'allMrs', 'mrs', 'selectedMr'
         ));
     }
 

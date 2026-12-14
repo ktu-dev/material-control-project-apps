@@ -98,6 +98,16 @@
                 <p class="mt-1 text-sm text-slate-500">Material Take Off per project, dikelola dalam revisi.</p>
             </div>
             <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+                @if (auth()->user()->role === 'superadmin')
+                    <button type="button" onclick="document.getElementById('approvalModal').showModal()"
+                        class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
+                        <i class="bi bi-check2-square"></i> Approval
+                        @if ($pendingCount)
+                            <span class="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{{ $pendingCount }}</span>
+                        @endif
+                    </button>
+                @endif
+
                 <button type="button" @click="openCreate()"
                     class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
                     <i class="bi bi-plus-lg"></i> Revisi Baru
@@ -214,21 +224,37 @@
                                 @endif
                             </div>
 
-                            @unless ($revision->is_active)
-                                <form method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
-                                    onsubmit="return confirm('Jadikan Rev {{ $revision->revisi }} sebagai revisi aktif? Summary dan Breakdown akan memakai revisi ini.')">
-                                    @csrf
-                                    <button type="submit"
-                                        class="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100 sm:w-auto">
-                                        <i class="bi bi-check2-circle"></i> Aktifkan
-                                    </button>
-                                </form>
-                            @endunless
+                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                @if (in_array($revision->id, $pendingRevIds))
+                                    <span
+                                        class="rounded bg-amber-100 px-2 py-1 text-center text-xs font-semibold text-amber-800">Menunggu
+                                        approval</span>
+                                @endif
+
+                                @if (auth()->user()->role === 'project')
+                                    <a href="{{ url('/mto/revisions/' . $revision->id . '/edit') }}"
+                                        class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 sm:w-auto">
+                                        <i class="bi bi-pencil-square"></i> Edit
+                                    </a>
+                                @endif
+
+                                @unless ($revision->is_active)
+                                    <form method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
+                                        onsubmit="return confirm('Jadikan Rev {{ $revision->revisi }} sebagai revisi aktif? Summary dan Breakdown akan memakai revisi ini.')">
+                                        @csrf
+                                        <button type="submit"
+                                            class="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100 sm:w-auto">
+                                            <i class="bi bi-check2-circle"></i> Aktifkan
+                                        </button>
+                                    </form>
+                                @endunless
+                            </div>
                         </div>
 
                         <p class="border-t border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-500">
-                            Revisi yang sudah disimpan tidak bisa diedit atau dihapus. Untuk mengubah, klik
-                            <strong>Revisi Baru</strong>, item revisi sebelumnya otomatis tersalin lalu bisa diedit.
+                            Perubahan pada revisi yang sudah disimpan harus disetujui superadmin. Atau klik
+                            <strong>Revisi Baru</strong> untuk membuat revisi berikutnya, item revisi sebelumnya otomatis
+                            tersalin.
                         </p>
                     </div>
 
@@ -609,6 +635,9 @@
             </form>
         </x-modal>
     </div>
+
+    {{-- Pop up approval (superadmin) --}}
+    @include('mto._approval')
 
     <script>
         function mtoModal({

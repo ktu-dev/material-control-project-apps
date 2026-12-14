@@ -7,12 +7,14 @@ use App\Models\Lokasi;
 use App\Models\Material;
 use App\Models\MtoItem;
 use App\Models\MtoRevision;
+use App\Models\MtoRevisionEdit;
 use App\Models\Panel;
 use App\Models\Project;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -75,7 +77,7 @@ class MtoController extends Controller
             'jenisMtos', 'jenisId', 'jenisCounts', 'items',
             'materialOptions', 'panels',
             'projectOptions', 'blokirMelebihi', 'actualAktifRev'
-        ));
+        ) + $this->approvalData(MtoRevision::BREAKDOWN));
     }
 
     public function store(Request $request): RedirectResponse
@@ -123,7 +125,7 @@ class MtoController extends Controller
             'lokasis', 'lokasiId',
             'projects', 'project', 'revisions', 'revision',
             'items', 'materialOptions', 'projectOptions'
-        ));
+        ) + $this->approvalData(MtoRevision::ACTUAL));
     }
 
     public function storeActual(Request $request): RedirectResponse
@@ -133,6 +135,136 @@ class MtoController extends Controller
         $revision = $this->simpanRevisi($data, MtoRevision::ACTUAL);
 
         return $this->kembali($revision);
+    }
+
+    /* ================= Edit (hanya role project, butuh approval superadmin) ================= */
+
+    public function edit(MtoRevision $revision): View
+    {
+        $this->authorizeEdit();
+
+        $revision->load('project:id,hull_no,ukuran_kapal');
+
+        $breakdown = $revision->tipe === MtoRevision::BREAKDOWN;
+        $actual = $breakdown ? $this->actualAktif($revision->project_id) : null;
+
+        return view('mto.edit', [
+            'revision' => $revision,
+            'project' => $revision->project,
+            'items' => $this->itemsOf($revision),
+            'materialOptions' => $this->materialOptions(),
+            'panels' => Panel::orderBy('nama_panel')->get(['id', 'nama_panel']),
+            'jenisMtos' => JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']),
+            // (object) supaya {} tetap jadi JSON object, bukan array kosong
+            'actual' => $actual === null ? null : (object) $actual,
+            'actualRev' => $breakdown ? $this->actualAktifRev($revision->project_id) : null,
+            'blokirMelebihi' => self::BLOKIR_MELEBIHI,
+            'pending' => $this->hasPending($revision),
+        ]);
+    }
+
+    public function update(Request $request, MtoRevision $revision): RedirectResponse
+    {
+        $this->authorizeEdit();
+
+        $breakdown = $revision->tipe === MtoRevision::BREAKDOWN;
+
+        $request->merge(['project_id' => $revision->project_id]);
+        $data = $this->validasi($request, $breakdown);
+
+        if ($breakdown) {
+            $keys = collect($data['items'])->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
+
+            if ($keys->count() !== $keys->unique()->count()) {
+                throw ValidationException::withMessages([
+                    'items' => 'Satu material hanya boleh satu baris per panel dalam satu revisi.',
+                ]);
+            }
+
+            $this->periksaTerhadapActual($data);
+        }
+
+        // Perubahan selalu jadi pengajuan pending, diterapkan setelah superadmin approve
+        if ($this->hasPending($revision)) {
+            return back()->withInput()->withErrors([
+                'items' => 'Revisi ini masih punya pengajuan perubahan yang menunggu approval.',
+            ]);
+        }
+
+        MtoRevisionEdit::create([
+            'mto_revision_id' => $revision->id,
+            'requested_by' => Auth::id(),
+            'old_items' => $this->itemsOf($revision),
+            'items' => collect($data['items'])->map(fn ($i) => [
+                'material_id' => (int) $i['material_id'],
+                'panel_id' => isset($i['panel_id']) ? (int) $i['panel_id'] : null,
+                'jenis_mto_id' => isset($i['jenis_mto_id']) ? (int) $i['jenis_mto_id'] : null,
+                'qty_mto' => (int) $i['qty_mto'],
+            ])->all(),
+        ]);
+
+        return redirect('/mto/'.$revision->tipe.'?'.http_build_query([
+            'project' => $revision->project_id,
+            'revision' => $revision->id,
+        ]))->with('success', 'Perubahan Rev '.$revision->revisi.' diajukan, menunggu approval superadmin.');
+    }
+
+    /* ================= Approval superadmin (lewat pop up di halaman MTO) ================= */
+
+    public function approve(MtoRevisionEdit $edit): RedirectResponse
+    {
+        abort_unless(Auth::user()->role === 'superadmin', 403);
+
+        DB::transaction(function () use ($edit) {
+            $edit = MtoRevisionEdit::lockForUpdate()->findOrFail($edit->id);
+
+            if ($edit->status !== 'pending') {
+                return;
+            }
+
+            MtoItem::where('mto_revision_id', $edit->mto_revision_id)->delete();
+
+            $now = now();
+            $rows = collect($edit->items)->map(fn ($i) => [
+                'mto_revision_id' => $edit->mto_revision_id,
+                'material_id' => (int) $i['material_id'],
+                'panel_id' => $i['panel_id'] ?? null,
+                'jenis_mto_id' => $i['jenis_mto_id'] ?? null,
+                'qty_mto' => (int) $i['qty_mto'],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->all();
+
+            foreach (array_chunk($rows, 500) as $chunk) {
+                MtoItem::insert($chunk);
+            }
+
+            $edit->update([
+                'status' => 'approved',
+                'reviewed_by' => Auth::id(),
+                'reviewed_at' => now(),
+            ]);
+        });
+
+        return back()->with('success', 'Perubahan disetujui dan diterapkan.')->with('open_approval', true);
+    }
+
+    public function reject(Request $request, MtoRevisionEdit $edit): RedirectResponse
+    {
+        abort_unless(Auth::user()->role === 'superadmin', 403);
+
+        $note = $request->validate(['review_note' => 'nullable|string|max:255'])['review_note'] ?? null;
+
+        if ($edit->status === 'pending') {
+            $edit->update([
+                'status' => 'rejected',
+                'reviewed_by' => Auth::id(),
+                'reviewed_at' => now(),
+                'review_note' => $note,
+            ]);
+        }
+
+        return back()->with('success', 'Pengajuan ditolak.')->with('open_approval', true);
     }
 
     /* ================= Data untuk modal (JSON) ================= */
@@ -180,21 +312,10 @@ class MtoController extends Controller
         return response()->json($data);
     }
 
-    // Item satu revisi, untuk fitur "Salin item dari"
+    // Item satu revisi, untuk "Salin item dari"
     public function items(MtoRevision $revision): JsonResponse
     {
-        $items = $revision->items()
-            ->orderBy('id')
-            ->get(['material_id', 'panel_id', 'jenis_mto_id', 'qty_mto'])
-            ->map(fn ($i) => [
-                'material_id' => (string) $i->material_id,
-                'panel_id' => (string) ($i->panel_id ?? ''),
-                'jenis_mto_id' => (string) ($i->jenis_mto_id ?? ''),
-                'qty_mto' => (int) round((float) $i->qty_mto),
-            ])
-            ->values();
-
-        return response()->json($items);
+        return response()->json($this->itemsOf($revision));
     }
 
     /* ================= Aktifkan & Print ================= */
@@ -236,6 +357,62 @@ class MtoController extends Controller
     }
 
     /* ================= Helper ================= */
+
+    // Hanya role project yang boleh mengedit revisi (superadmin hanya approve)
+    private function authorizeEdit(): void
+    {
+        abort_unless(Auth::user()->role === 'project', 403);
+    }
+
+    private function hasPending(MtoRevision $revision): bool
+    {
+        return MtoRevisionEdit::where('mto_revision_id', $revision->id)
+            ->where('status', 'pending')
+            ->exists();
+    }
+
+    // Item revisi: dipakai untuk halaman edit, kolom old_items, dan JSON "Salin item dari"
+    private function itemsOf(MtoRevision $revision): array
+    {
+        return $revision->items()
+            ->orderBy('id')
+            ->get(['material_id', 'panel_id', 'jenis_mto_id', 'qty_mto'])
+            ->map(fn ($i) => [
+                'material_id' => (string) $i->material_id,
+                'panel_id' => (string) ($i->panel_id ?? ''),
+                'jenis_mto_id' => (string) ($i->jenis_mto_id ?? ''),
+                'qty_mto' => (int) round((float) $i->qty_mto),
+            ])
+            ->values()
+            ->all();
+    }
+
+    // Data pop up approval + penanda "pending" untuk satu tipe MTO
+    private function approvalData(string $tipe): array
+    {
+        $pendingEdits = MtoRevisionEdit::with([
+            'revision:id,project_id,tipe,revisi',
+            'revision.project:id,hull_no',
+            'requester:id,username',
+        ])
+            ->whereHas('revision', fn ($q) => $q->where('tipe', $tipe))
+            ->where('status', 'pending')
+            ->oldest()
+            ->get();
+
+        $mids = $pendingEdits
+            ->flatMap(fn ($e) => collect($e->items)->merge($e->old_items)->pluck('material_id'))
+            ->unique();
+
+        return [
+            'pendingEdits' => $pendingEdits,
+            'pendingRevIds' => $pendingEdits->pluck('mto_revision_id')->all(),
+            'pendingCount' => Auth::user()->role === 'superadmin' ? $pendingEdits->count() : 0,
+            'editMaterials' => Material::whereIn('id', $mids)->get(['id', 'item_code', 'deskripsi'])->keyBy('id'),
+            'editPanels' => Panel::pluck('nama_panel', 'id'),
+            'editJenis' => JenisMto::pluck('nama_jenis_mto', 'id'),
+        ];
+    }
 
     private function filterLokasi(Request $request): array
     {

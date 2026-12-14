@@ -29,7 +29,17 @@
             <div>
                 <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">MTO Actual</h1>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
+                @if (auth()->user()->role === 'superadmin')
+                    <button type="button" onclick="document.getElementById('approvalModal').showModal()"
+                        class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
+                        <i class="bi bi-check2-square"></i> Approval
+                        @if ($pendingCount)
+                            <span class="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{{ $pendingCount }}</span>
+                        @endif
+                    </button>
+                @endif
+
                 <button type="button" @click="openCreate()"
                     class="rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-600">
                     <i class="bi bi-plus-lg"></i> Revisi Baru
@@ -81,16 +91,30 @@
                         placeholder="Cari item code / material" class="{{ $ctl }}">
                 </form>
 
-                @unless ($revision->is_active)
-                    <form method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
-                        onsubmit="return confirm('Jadikan Rev {{ $revision->revisi }} sebagai revisi aktif?')">
-                        @csrf
-                        <button
-                            class="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700">
-                            Aktifkan
-                        </button>
-                    </form>
-                @endunless
+                <div class="flex flex-wrap items-center gap-2">
+                    @if (in_array($revision->id, $pendingRevIds))
+                        <span class="rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">Menunggu
+                            approval</span>
+                    @endif
+
+                    @if (auth()->user()->role === 'project')
+                        <a href="{{ url('/mto/revisions/' . $revision->id . '/edit') }}"
+                            class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
+                            <i class="bi bi-pencil-square"></i> Edit
+                        </a>
+                    @endif
+
+                    @unless ($revision->is_active)
+                        <form method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
+                            onsubmit="return confirm('Jadikan Rev {{ $revision->revisi }} sebagai revisi aktif?')">
+                            @csrf
+                            <button
+                                class="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700">
+                                Aktifkan
+                            </button>
+                        </form>
+                    @endunless
+                </div>
             </div>
 
             <div class="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -166,7 +190,8 @@
                 @endif
 
                 <select x-model="copyId" @change="muatSalinan()" :disabled="!projectId || memuat"
-                    aria-label="Salin item dari" class="{{ $ctl }} disabled:bg-slate-100 disabled:text-slate-400">
+                    aria-label="Salin item dari"
+                    class="{{ $ctl }} disabled:bg-slate-100 disabled:text-slate-400">
                     <option value="">Kosong (tanpa salinan)</option>
                     <template x-for="r in revList" :key="r.id">
                         <option :value="r.id"
@@ -174,10 +199,17 @@
                     </template>
                 </select>
 
+                {{-- Header kolom: Material, Qty, (hapus) selalu satu baris --}}
+                <div class="flex gap-2 px-0.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <div class="min-w-0 flex-1">Material</div>
+                    <div class="w-24 text-right sm:w-28">Qty</div>
+                    <div class="w-9 shrink-0"></div>
+                </div>
+
                 <template x-for="(row, idx) in rows" :key="row.uid">
-                    <div class="grid grid-cols-12 gap-2">
+                    <div class="flex items-start gap-2" :data-row="row.uid">
                         {{-- Pencarian material (dropdown) --}}
-                        <div class="relative col-span-12 min-w-0 sm:col-span-8" @click.outside="row.open = false">
+                        <div class="relative min-w-0 flex-1" @click.outside="row.open = false">
                             <input type="text" role="combobox" autocomplete="off" data-mat
                                 placeholder="Cari kode / nama material..." aria-label="Material" :aria-expanded="row.open"
                                 :value="row.mat_label" @input="setMaterial(row, $event.target.value, $event.target)"
@@ -189,12 +221,12 @@
                                 :class="(row.err && !row.material_id) ? 'border-red-400' :
                                 (row.mat_label && !row.material_id && !row.open) ? 'border-amber-400' :
                                 'border-slate-300'"
-                                class="w-full min-w-0 rounded-lg border bg-white py-2 pl-2 pr-8 text-sm">
+                                class="block w-full min-w-0 rounded-lg border bg-white py-2 pl-2.5 pr-8 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
 
                             <i x-show="row.material_id" x-cloak
-                                class="bi bi-check-circle-fill pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-emerald-600"></i>
+                                class="bi bi-check-circle-fill pointer-events-none absolute right-2.5 top-[1.1rem] -translate-y-1/2 text-emerald-600"></i>
                             <i x-show="!row.material_id" x-cloak
-                                class="bi bi-search pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                                class="bi bi-search pointer-events-none absolute right-2.5 top-[1.1rem] -translate-y-1/2 text-slate-400"></i>
 
                             {{-- Panel melayang (fixed) supaya tidak kepotong modal --}}
                             <div x-show="row.open" x-cloak data-dd :style="row.pos"
@@ -233,11 +265,17 @@
                             </div>
                         </div>
 
-                        <input type="number" min="0" step="1" x-model.number="row.qty_mto"
-                            placeholder="Qty"
-                            class="col-span-10 min-w-0 rounded-lg border border-slate-300 px-2 py-2 text-right text-sm sm:col-span-3">
+                        {{-- Qty (bilangan bulat) --}}
+                        <input type="number" min="0" step="1" inputmode="numeric"
+                            x-model.number="row.qty_mto" placeholder="0" aria-label="Qty"
+                            @keydown="if (['.', ',', 'e', 'E', '-', '+'].includes($event.key)) $event.preventDefault()"
+                            :class="row.err && (row.qty_mto === '' || !Number.isInteger(Number(row.qty_mto))) ?
+                                'border-red-400' : 'border-slate-300'"
+                            class="block w-24 shrink-0 rounded-lg border bg-white px-2.5 py-2 text-right text-sm font-semibold text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20 sm:w-28">
+
+                        {{-- Hapus --}}
                         <button type="button" @click="removeRow(idx)" aria-label="Hapus baris"
-                            class="col-span-2 text-slate-400 hover:text-red-600 sm:col-span-1">
+                            class="grid size-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600">
                             <i class="bi bi-trash"></i>
                         </button>
                     </div>
@@ -265,6 +303,9 @@
             </form>
         </x-modal>
     </div>
+
+    {{-- Pop up approval (superadmin) --}}
+    @include('mto._approval')
 
     <script>
         function mtoActual({

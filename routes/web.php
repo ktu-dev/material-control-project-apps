@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\ActivityLogController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BreakdownController;
 use App\Http\Controllers\DashboardController;
@@ -51,10 +52,14 @@ Route::middleware('auth')->group(function () {
     // Kelola user: superadmin saja
     Route::middleware('role:superadmin')->group(function () {
         Route::resource('users', UserController::class)->only(['index', 'store', 'update', 'destroy']);
+        // Log aktivitas
+        Route::get('/activity-logs', [ActivityLogController::class, 'index']);
         // Approval perubahan request material
-        Route::get('/material-requests/approvals', [MaterialRequestController::class, 'approvals']);
         Route::post('/material-requests/approvals/{edit}/approve', [MaterialRequestController::class, 'approve']);
         Route::post('/material-requests/approvals/{edit}/reject', [MaterialRequestController::class, 'reject']);
+
+        Route::post('/mto/approvals/{edit}/approve', [MtoController::class, 'approve']);
+        Route::post('/mto/approvals/{edit}/reject', [MtoController::class, 'reject']);
     });
 
     // Master data + MTO: project (superadmin otomatis lolos)
@@ -80,5 +85,11 @@ Route::middleware('auth')->group(function () {
         // Edit request (user biasa jadi pengajuan, superadmin langsung)
         Route::get('/material-requests/{materialRequest}/edit', [MaterialRequestController::class, 'edit']);
         Route::post('/material-requests/{materialRequest}/edit', [MaterialRequestController::class, 'update']);
+
+        Route::get('/mto/revisions/{revision}/edit', [MtoController::class, 'edit']);
+        Route::post('/mto/revisions/{revision}/edit', [MtoController::class, 'update']);
+
+        Route::get('/mto/revisions/{revision}/edit', [MtoController::class, 'edit']);
+        Route::post('/mto/revisions/{revision}/edit', [MtoController::class, 'update']);
     });
 });

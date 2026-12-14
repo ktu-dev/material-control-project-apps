@@ -77,10 +77,30 @@ class MaterialRequestController extends Controller
         $pendingIds = MaterialRequestEdit::where('status', 'pending')->pluck('material_request_id')->all();
         $pendingCount = Auth::user()->role === 'superadmin' ? count($pendingIds) : 0;
 
+        // Data untuk pop up approval (superadmin saja)
+        $pendingEdits = collect();
+        $editMaterials = collect();
+        $editPanels = collect();
+
+        if ($pendingCount > 0) {
+            $pendingEdits = MaterialRequestEdit::with([
+                'materialRequest:id,no_invoice,project_id',
+                'materialRequest.project:id,hull_no',
+                'requester:id,username',
+            ])->where('status', 'pending')->oldest()->get();
+
+            $mids = $pendingEdits
+                ->flatMap(fn ($e) => collect($e->items)->merge($e->old_items)->pluck('material_id'))
+                ->unique();
+
+            $editMaterials = Material::whereIn('id', $mids)->get(['id', 'item_code', 'deskripsi'])->keyBy('id');
+            $editPanels = Panel::pluck('nama_panel', 'id');
+        }
+
         return view('material-requests.index', compact(
             'lokasis', 'projects', 'panels', 'items', 'filtered',
             'lokasiId', 'projectId', 'panelId', 'materialId', 'material', 'dari', 'sampai',
-            'pendingIds', 'pendingCount'
+            'pendingIds', 'pendingCount', 'pendingEdits', 'editMaterials', 'editPanels'
         ));
     }
 
@@ -150,11 +170,11 @@ class MaterialRequestController extends Controller
             ->with('success', 'Request '.$mr->no_invoice.' berhasil dibuat.');
     }
 
-    /* ---------- Edit (butuh approval superadmin) ---------- */
+    /* ---------- Edit (hanya role project, butuh approval superadmin) ---------- */
 
     public function edit(MaterialRequest $materialRequest): View
     {
-        $this->authorizeEdit($materialRequest);
+        $this->authorizeEdit();
 
         $materialRequest->load('project:id,hull_no,ukuran_kapal');
 
@@ -183,7 +203,7 @@ class MaterialRequestController extends Controller
 
     public function update(Request $request, MaterialRequest $materialRequest): RedirectResponse
     {
-        $this->authorizeEdit($materialRequest);
+        $this->authorizeEdit();
 
         $items = $this->collectItems($request);
         $editUrl = '/material-requests/'.$materialRequest->id.'/edit';
@@ -215,30 +235,7 @@ class MaterialRequestController extends Controller
         $oldItems = RequestItem::where('material_request_id', $materialRequest->id)
             ->orderBy('id')->get(['material_id', 'panel_id', 'qty', 'remark'])->toArray();
 
-        // Superadmin: langsung diterapkan + dicatat sebagai approved otomatis
-        if (Auth::user()->role === 'superadmin') {
-            DB::transaction(function () use ($materialRequest, $data, $newItems, $oldItems) {
-                MaterialRequestEdit::create([
-                    'material_request_id' => $materialRequest->id,
-                    'requested_by' => Auth::id(),
-                    'old_tanggal_request' => $materialRequest->tanggal_request,
-                    'old_items' => $oldItems,
-                    'tanggal_request' => Carbon::parse($data['tanggal_request']),
-                    'items' => $newItems,
-                    'status' => 'approved',
-                    'reviewed_by' => Auth::id(),
-                    'reviewed_at' => now(),
-                    'review_note' => 'Diedit langsung oleh superadmin',
-                ]);
-
-                $this->applyChanges($materialRequest, $data['tanggal_request'], $newItems);
-            });
-
-            return redirect('/material-requests?project='.$materialRequest->project_id)
-                ->with('success', 'Request '.$materialRequest->no_invoice.' berhasil diubah.');
-        }
-
-        // User lain: jadi pengajuan pending
+        // Perubahan selalu jadi pengajuan pending, diterapkan setelah superadmin approve
         $pending = MaterialRequestEdit::where('material_request_id', $materialRequest->id)
             ->where('status', 'pending')->exists();
 
@@ -261,30 +258,7 @@ class MaterialRequestController extends Controller
             ->with('success', 'Perubahan '.$materialRequest->no_invoice.' diajukan, menunggu approval superadmin.');
     }
 
-    /* ---------- Approval superadmin ---------- */
-
-    public function approvals(): View
-    {
-        abort_unless(Auth::user()->role === 'superadmin', 403);
-
-        $edits = MaterialRequestEdit::with([
-            'materialRequest:id,no_invoice,project_id',
-            'materialRequest.project:id,hull_no',
-            'requester:id,username',
-            'reviewer:id,username',
-        ])
-            ->orderByRaw("status = 'pending' desc")
-            ->latest()
-            ->paginate(15);
-
-        $ids = $edits->flatMap(fn ($e) => collect($e->items)->merge($e->old_items)->pluck('material_id'))->unique();
-
-        return view('material-requests.approvals', [
-            'edits' => $edits,
-            'materials' => Material::whereIn('id', $ids)->get(['id', 'item_code', 'deskripsi'])->keyBy('id'),
-            'panels' => Panel::pluck('nama_panel', 'id'),
-        ]);
-    }
+    /* ---------- Approval superadmin (lewat pop up di halaman daftar) ---------- */
 
     public function approve(MaterialRequestEdit $edit): RedirectResponse
     {
@@ -306,7 +280,7 @@ class MaterialRequestController extends Controller
             ]);
         });
 
-        return back()->with('success', 'Perubahan disetujui dan diterapkan.');
+        return back()->with('success', 'Perubahan disetujui dan diterapkan.')->with('open_approval', true);
     }
 
     public function reject(Request $request, MaterialRequestEdit $edit): RedirectResponse
@@ -324,7 +298,7 @@ class MaterialRequestController extends Controller
             ]);
         }
 
-        return back()->with('success', 'Pengajuan ditolak.');
+        return back()->with('success', 'Pengajuan ditolak.')->with('open_approval', true);
     }
 
     /* ---------- Print (ikut filter di halaman daftar, tanpa paginasi) ---------- */
@@ -379,14 +353,10 @@ class MaterialRequestController extends Controller
 
     /* ---------- Helper ---------- */
 
-    private function authorizeEdit(MaterialRequest $mr): void
+    // Hanya role project yang boleh mengedit request (superadmin hanya approve)
+    private function authorizeEdit(): void
     {
-        $user = Auth::user();
-
-        $boleh = $user->role === 'superadmin'
-            || (in_array($user->role, ['project', 'production']) && (int) $mr->created_by === (int) $user->id);
-
-        abort_unless($boleh, 403);
+        abort_unless(Auth::user()->role === 'project', 403);
     }
 
     private function applyChanges(MaterialRequest $mr, $tanggal, array $items): void

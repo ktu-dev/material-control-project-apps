@@ -35,6 +35,11 @@ class MtoRevision extends Model
         return $query->where('tipe', $tipe);
     }
 
+    public function edits(): HasMany
+    {
+        return $this->hasMany(MtoRevisionEdit::class);
+    }
+
     // Aktifkan revisi ini, nonaktifkan revisi lain di project DAN tipe yang sama
     public function activate(): void
     {
