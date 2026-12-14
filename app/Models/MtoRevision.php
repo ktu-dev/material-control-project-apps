@@ -2,13 +2,18 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class MtoRevision extends Model
 {
-    protected $fillable = ['project_id', 'revisi', 'tanggal_revisi', 'is_active'];
+    public const ACTUAL = 'actual';
+
+    public const BREAKDOWN = 'breakdown';
+
+    protected $fillable = ['project_id', 'tipe', 'revisi', 'tanggal_revisi', 'is_active'];
 
     protected $casts = [
         'tanggal_revisi' => 'date',
@@ -25,10 +30,16 @@ class MtoRevision extends Model
         return $this->hasMany(MtoItem::class);
     }
 
-    // Jadikan revisi ini aktif, nonaktifkan revisi lain di project yang sama
+    public function scopeTipe(Builder $query, string $tipe): Builder
+    {
+        return $query->where('tipe', $tipe);
+    }
+
+    // Aktifkan revisi ini, nonaktifkan revisi lain di project DAN tipe yang sama
     public function activate(): void
     {
         static::where('project_id', $this->project_id)
+            ->where('tipe', $this->tipe)
             ->where('id', '!=', $this->id)
             ->update(['is_active' => false]);
 

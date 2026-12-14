@@ -50,9 +50,7 @@ class SummaryController extends Controller
         $project = $projects->firstWhere('id', (int) $request->project)
             ?? $projects->sortByDesc('id')->first();
 
-        $revisions = $project
-            ? $project->mtoRevisions()->orderBy('revisi')->get()
-            : collect();
+        $revisions = $project ? $this->revisiActual($project) : collect();
         $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
 
         $rows = collect();
@@ -117,9 +115,9 @@ class SummaryController extends Controller
     {
         $project->load('jenisKapal');
 
-        $revisions = $project->mtoRevisions()->orderBy('revisi')->get();
+        $revisions = $this->revisiActual($project);
         $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
-        abort_unless($revision, 404, 'Hull ini belum punya revisi MTO.');
+        abort_unless($revision, 404, 'Hull ini belum punya revisi MTO Actual.');
 
         $allMrs = MaterialRequest::where('project_id', $project->id)
             ->orderBy('tanggal_request')->orderBy('id')->get();
@@ -151,6 +149,15 @@ class SummaryController extends Controller
             'project', 'revision', 'revisions', 'selectedMr', 'list', 'status',
             'lokasiNama', 'hullStatusLabel'
         ));
+    }
+
+    // Summary memakai MTO Actual (Breakdown tidak ikut). Status mengacu ke Actual yang aktif.
+    private function revisiActual(Project $project): Collection
+    {
+        return $project->mtoRevisions()
+            ->tipe(MtoRevision::ACTUAL)
+            ->orderBy('revisi')
+            ->get();
     }
 
     private function status(float $mto, float $req): string

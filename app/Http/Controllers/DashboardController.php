@@ -49,8 +49,10 @@ class DashboardController extends Controller
         $ids = $scope->pluck('id');
         $hullById = $scope->keyBy('id');
 
-        // MTO revisi aktif per hull: [project_id][material_id] => qty
-        $revProject = MtoRevision::whereIn('project_id', $ids)->where('is_active', true)
+        // MTO BREAKDOWN aktif per hull (Actual tidak ikut): [project_id][material_id] => qty
+        $revProject = MtoRevision::whereIn('project_id', $ids)
+            ->tipe(MtoRevision::BREAKDOWN)
+            ->where('is_active', true)
             ->pluck('project_id', 'id');
 
         $mto = [];

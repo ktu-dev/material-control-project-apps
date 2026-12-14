@@ -11,6 +11,7 @@ use App\Http\Controllers\MaterialRequestController;
 use App\Http\Controllers\MtoController;
 use App\Http\Controllers\PanelController;
 use App\Http\Controllers\ProjectController;
+use App\Http\Controllers\SisaMtoController;
 use App\Http\Controllers\SummaryController;
 use App\Http\Controllers\UserController;
 use Illuminate\Support\Facades\Route;
@@ -31,13 +32,29 @@ Route::middleware('auth')->group(function () {
     Route::get('/summary/{project}/print', [SummaryController::class, 'print']);
     Route::patch('/summary/{project}/status', [SummaryController::class, 'updateStatus']);
     Route::get('/material-requests', [MaterialRequestController::class, 'index']);
-    Route::get('/mto/revisions/{revision}/print', [MtoController::class, 'print']);
     Route::get('/breakdown', [BreakdownController::class, 'index']);
+    Route::get('/sisa-mto', [SisaMtoController::class, 'index']);
     Route::get('/material-requests/print', [MaterialRequestController::class, 'print']);
+
+    // mto
+    Route::redirect('/mto', '/mto/breakdown');
+    Route::get('/mto/breakdown', [MtoController::class, 'index']);
+    Route::get('/mto/actual', [MtoController::class, 'actual']);
+    Route::post('/mto/revisions', [MtoController::class, 'store']);
+    Route::post('/mto/actual/revisions', [MtoController::class, 'storeActual']);
+    Route::post('/mto/revisions/{revision}/activate', [MtoController::class, 'activate']);
+    Route::get('/mto/revisions/{revision}/print', [MtoController::class, 'print']);
+    Route::get('/mto/modal/{project}/{tipe}', [MtoController::class, 'modalData'])
+        ->whereIn('tipe', ['actual', 'breakdown']);
+    Route::get('/mto/revisions/{revision}/items', [MtoController::class, 'items']);
 
     // Kelola user: superadmin saja
     Route::middleware('role:superadmin')->group(function () {
         Route::resource('users', UserController::class)->only(['index', 'store', 'update', 'destroy']);
+        // Approval perubahan request material
+        Route::get('/material-requests/approvals', [MaterialRequestController::class, 'approvals']);
+        Route::post('/material-requests/approvals/{edit}/approve', [MaterialRequestController::class, 'approve']);
+        Route::post('/material-requests/approvals/{edit}/reject', [MaterialRequestController::class, 'reject']);
     });
 
     // Master data + MTO: project (superadmin otomatis lolos)
@@ -53,15 +70,15 @@ Route::middleware('auth')->group(function () {
             ->except(['show', 'create', 'edit']);
         Route::resource('lokasi', LokasiController::class)->except(['show', 'create', 'edit']);
 
-        Route::get('/mto', [MtoController::class, 'index']);
-        Route::post('/mto/revisions', [MtoController::class, 'store']);
-        Route::post('/mto/revisions/{revision}/activate', [MtoController::class, 'activate']);
-
     });
 
     // Buat request: project + production (superadmin otomatis lolos), store tidak boleh
     Route::middleware('role:project,production')->group(function () {
         Route::get('/material-requests/create', [MaterialRequestController::class, 'create']);
         Route::post('/material-requests', [MaterialRequestController::class, 'store']);
+
+        // Edit request (user biasa jadi pengajuan, superadmin langsung)
+        Route::get('/material-requests/{materialRequest}/edit', [MaterialRequestController::class, 'edit']);
+        Route::post('/material-requests/{materialRequest}/edit', [MaterialRequestController::class, 'update']);
     });
 });

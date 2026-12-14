@@ -9,6 +9,9 @@
         $ctl =
             'h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10';
         $cell = 'min-w-[7.5rem] flex-1';
+        $me = auth()->user();
+        $canEdit = fn($mr) => $me->role === 'superadmin' ||
+            (in_array($me->role, ['project', 'production']) && (int) $mr->created_by === (int) $me->id);
     @endphp
 
     {{-- Filter: HP tersusun ke bawah (1 kolom), web tetap satu baris --}}
@@ -73,6 +76,16 @@
             </div>
 
             <div class="flex shrink-0 items-center gap-2">
+                @if ($me->role === 'superadmin')
+                    <a href="{{ url('/material-requests/approvals') }}"
+                        class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
+                        <i class="bi bi-check2-square"></i> Approval
+                        @if ($pendingCount)
+                            <span class="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{{ $pendingCount }}</span>
+                        @endif
+                    </a>
+                @endif
+
                 @if ($items->total() > 0)
                     <a href="{{ url('/material-requests/print?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'project' => $projectId, 'panel' => $panelId, 'material' => $materialId, 'dari' => $dari, 'sampai' => $sampai]))) }}"
                         target="_blank"
@@ -92,7 +105,6 @@
 
         {{-- Filter: web satu baris, HP tersusun ke bawah --}}
         <form method="GET" action="{{ url('/material-requests') }}" class="rq-filter mb-3">
-            {{-- Filter material (dari badge status di Summary) tetap terbawa saat filter lain diubah --}}
             @if ($materialId)
                 <input type="hidden" name="material" value="{{ $materialId }}">
             @endif
@@ -144,7 +156,7 @@
                     class="h-9 rounded-md bg-slate-900 px-3 text-xs text-white">OK</button></noscript>
         </form>
 
-        {{-- Penanda filter material aktif (bisa dihapus tanpa mengubah filter lain) --}}
+        {{-- Penanda filter material aktif --}}
         @if ($material)
             <div
                 class="mb-3 flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 shadow-sm">
@@ -167,6 +179,19 @@
                 @foreach ($items as $item)
                     @php $mr = $item->materialRequest; @endphp
                     <li class="rounded-lg border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
+                        <div class="mb-1 flex items-center gap-2">
+                            <p class="text-[11px] font-bold tracking-wide text-brand-700">{{ $mr->no_invoice ?? '-' }}</p>
+                            @if (in_array($mr->id, $pendingIds))
+                                <span class="rounded bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800">Menunggu
+                                    approval</span>
+                            @endif
+                            @if ($canEdit($mr))
+                                <a href="{{ url('/material-requests/' . $mr->id . '/edit') }}"
+                                    class="ml-auto text-xs font-semibold text-slate-500 hover:text-slate-800">
+                                    <i class="bi bi-pencil-square"></i> Edit
+                                </a>
+                            @endif
+                        </div>
                         <div class="flex items-start justify-between gap-3">
                             <div class="min-w-0">
                                 <p class="text-[11px] font-semibold text-slate-500">{{ $item->material->item_code ?? '-' }}
@@ -194,6 +219,7 @@
                     <table class="w-full divide-y divide-slate-200 text-sm">
                         <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                             <tr>
+                                <th class="whitespace-nowrap px-4 py-3">No Invoice</th>
                                 <th class="whitespace-nowrap px-4 py-3">Tanggal</th>
                                 <th class="whitespace-nowrap px-4 py-3">Hull</th>
                                 <th class="px-4 py-3">Material</th>
@@ -207,6 +233,19 @@
                             @foreach ($items as $item)
                                 @php $mr = $item->materialRequest; @endphp
                                 <tr class="hover:bg-slate-50">
+                                    <td class="whitespace-nowrap px-4 py-3 text-xs font-bold text-brand-700">
+                                        {{ $mr->no_invoice ?? '-' }}
+                                        @if (in_array($mr->id, $pendingIds))
+                                            <span
+                                                class="ml-1 rounded bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800">Pending</span>
+                                        @endif
+                                        @if ($canEdit($mr))
+                                            <a href="{{ url('/material-requests/' . $mr->id . '/edit') }}"
+                                                class="ml-2 text-slate-400 hover:text-slate-800" title="Edit">
+                                                <i class="bi bi-pencil-square"></i>
+                                            </a>
+                                        @endif
+                                    </td>
                                     <td class="whitespace-nowrap px-4 py-3">
                                         <span
                                             class="block font-medium text-slate-800">{{ $mr->tanggal_request->format('d M Y') }}</span>

@@ -2,29 +2,65 @@
     $all = ['superadmin', 'project', 'production', 'store'];
     $admin = ['superadmin', 'project'];
 
+    // Format: [label, path, icon, role, submenu (opsional)]
+    // Format submenu: [label, path, icon, role (opsional, default ikut menu induk)]
     $menus = [
         'Utama' => [['Dashboard', '/dashboard', 'bi-grid-1x2', $all], ['Project', '/projects', 'bi-folder2', $admin]],
         'Material' => [
-            ['MTO', '/mto', 'bi-file-earmark-text', $admin],
+            [
+                'MTO',
+                '/mto',
+                'bi-file-earmark-text',
+                $all,
+                [
+                    ['MTO Actual', '/mto/actual', 'bi-check2-square'],
+                    ['MTO Breakdown', '/mto/breakdown', 'bi-diagram-2'],
+                ],
+            ],
             ['Material Request', '/material-requests', 'bi-clipboard-check', $all],
             ['Summary', '/summary', 'bi-bar-chart-line', $all],
             ['Breakdown', '/breakdown', 'bi-table', $all],
+            ['Sisa MTO', '/sisa-mto', 'bi-clipboard-data', $all],
         ],
-        'Master Data' => [
-            ['Material', '/materials', 'bi-box-seam', $admin],
-            ['Panel', '/panels', 'bi-layers', $admin],
-            ['Jenis Kapal', '/jenis-kapal', 'bi-tags', $admin],
-            ['Jenis MTO', '/jenis-mto', 'bi-diagram-3', $admin],
-            ['Lokasi', '/lokasi', 'bi-geo-alt', $admin],
-            ['User', '/users', 'bi-people', ['superadmin']],
+        'Pengaturan' => [
+            [
+                'Master Data',
+                '/master-data',
+                'bi-database',
+                $admin,
+                [
+                    ['Material', '/materials', 'bi-box-seam'],
+                    ['Panel', '/panels', 'bi-layers'],
+                    ['Jenis Kapal', '/jenis-kapal', 'bi-tags'],
+                    ['Jenis MTO', '/jenis-mto', 'bi-diagram-3'],
+                    ['Lokasi', '/lokasi', 'bi-geo-alt'],
+                    ['User', '/users', 'bi-people', ['superadmin']],
+                ],
+            ],
         ],
     ];
 
     $role = auth()->user()->role;
     $menus = collect($menus)
-        ->map(fn($items) => collect($items)->filter(fn($m) => in_array($role, $m[3], true))->values()->all())
+        ->map(
+            fn($items) => collect($items)
+                ->filter(fn($m) => in_array($role, $m[3], true))
+                ->map(function ($m) use ($role) {
+                    // Submenu juga disaring per role (kalau tidak diisi, ikut role menu induk)
+                    if (isset($m[4])) {
+                        $m[4] = array_values(array_filter($m[4], fn($c) => in_array($role, $c[3] ?? $m[3], true)));
+                    }
+
+                    return $m;
+                })
+                ->values()
+                ->all(),
+        )
         ->filter()
         ->all();
+
+    // Lokasi dan hull yang sedang dipilih ikut terbawa saat pindah Actual <-> Breakdown
+    $mtoQuery = request()->is('mto*') ? http_build_query(array_filter(request()->only(['lokasi', 'project']))) : '';
 @endphp
 
 {{-- Overlay (HP) --}}
@@ -67,19 +103,76 @@
                 :class="collapsed && 'lg:hidden'">{{ $group }}</p>
 
             <div class="space-y-1">
-                @foreach ($items as [$label, $path, $icon])
-                    @php $active = request()->is(ltrim($path, '/') . '*'); @endphp
-                    <a href="{{ url($path) }}" :title="collapsed ? '{{ $label }}' : ''"
-                        class="relative flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors
-                               {{ $active ? 'bg-white/10 text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white' }}">
-                        @if ($active)
-                            <span
-                                class="absolute -left-3 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-ktu-red"></span>
-                        @endif
-                        <i class="bi {{ $icon }} w-6 shrink-0 text-center text-xl"></i>
-                        <span class="whitespace-nowrap transition-opacity duration-200"
-                            :class="collapsed && 'lg:opacity-0'">{{ $label }}</span>
-                    </a>
+                @foreach ($items as $item)
+                    @php
+                        [$label, $path, $icon] = $item;
+                        $children = $item[4] ?? [];
+                        // Menu dengan submenu aktif kalau salah satu submenunya sedang dibuka
+                        $active = $children
+                            ? collect($children)->contains(fn($c) => request()->is(ltrim($c[1], '/') . '*'))
+                            : request()->is(ltrim($path, '/') . '*');
+                        $itemClass =
+                            'relative flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors ' .
+                            ($active ? 'bg-white/10 text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white');
+                    @endphp
+
+                    @if ($children)
+                        {{-- Menu dengan submenu --}}
+                        <div x-data="{ open: {{ $active ? 'true' : 'false' }} }">
+                            <button type="button" :title="collapsed ? '{{ $label }}' : ''"
+                                :aria-expanded="open"
+                                @click="if (collapsed && window.innerWidth >= 1024) { toggleSidebar(); open = true } else { open = !open }"
+                                class="{{ $itemClass }}">
+                                @if ($active)
+                                    <span
+                                        class="absolute -left-3 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-ktu-red"></span>
+                                @endif
+                                <i class="bi {{ $icon }} w-6 shrink-0 text-center text-xl"></i>
+                                <span class="flex-1 whitespace-nowrap text-left transition-opacity duration-200"
+                                    :class="collapsed && 'lg:opacity-0'">{{ $label }}</span>
+                                <i class="bi bi-chevron-down text-xs transition-transform duration-200"
+                                    :class="[open && 'rotate-180', collapsed && 'lg:hidden']"></i>
+                            </button>
+
+                            <div x-show="open" x-cloak x-transition class="mt-1 space-y-1"
+                                :class="collapsed && 'lg:hidden'">
+                                {{-- Garis penanda sub bab --}}
+                                <div class="ml-[1.65rem] space-y-1 border-l border-white/10 pl-3">
+                                    @foreach ($children as $child)
+                                        @php
+                                            [$childLabel, $childPath, $childIcon] = $child;
+                                            $childActive = request()->is(ltrim($childPath, '/') . '*');
+                                            // Filter lokasi/hull hanya dibawa ke submenu MTO
+                                            $childQuery =
+                                                $mtoQuery && str_starts_with($childPath, '/mto') ? '?' . $mtoQuery : '';
+                                        @endphp
+                                        <a href="{{ url($childPath) . $childQuery }}"
+                                            @if ($childActive) aria-current="page" @endif
+                                            class="relative flex items-center gap-2.5 whitespace-nowrap rounded-lg py-2 pl-3 pr-3 text-[13px] transition-colors
+                                                {{ $childActive ? 'bg-white/10 font-semibold text-white' : 'text-slate-400 hover:bg-white/5 hover:text-white' }}">
+                                            @if ($childActive)
+                                                <span
+                                                    class="absolute -left-[0.8rem] top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-ktu-red"></span>
+                                            @endif
+                                            <i class="bi {{ $childIcon }} w-5 shrink-0 text-center text-base"></i>
+                                            <span>{{ $childLabel }}</span>
+                                        </a>
+                                    @endforeach
+                                </div>
+                            </div>
+                        </div>
+                    @else
+                        <a href="{{ url($path) }}" :title="collapsed ? '{{ $label }}' : ''"
+                            class="{{ $itemClass }}">
+                            @if ($active)
+                                <span
+                                    class="absolute -left-3 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-ktu-red"></span>
+                            @endif
+                            <i class="bi {{ $icon }} w-6 shrink-0 text-center text-xl"></i>
+                            <span class="whitespace-nowrap transition-opacity duration-200"
+                                :class="collapsed && 'lg:opacity-0'">{{ $label }}</span>
+                        </a>
+                    @endif
                 @endforeach
             </div>
         @endforeach

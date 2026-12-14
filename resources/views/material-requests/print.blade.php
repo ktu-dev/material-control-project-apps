@@ -199,7 +199,7 @@
         table.items th,
         table.items td {
             border: 1px solid #000;
-            padding: 0.8mm 2mm;
+            padding: 0.8mm 1.5mm;
             line-height: 1.15;
         }
 
@@ -207,10 +207,12 @@
             font-weight: bold;
             text-align: center;
             background: #fff;
+            font-size: 10pt;
         }
 
         table.items td {
             height: 5.5mm;
+            word-wrap: break-word;
         }
 
         table.items thead {
@@ -332,26 +334,26 @@
 
                     <table class="items">
                         <colgroup>
-                            <col style="width:4.5%">
-                            <col style="width:14%">
+                            <col style="width:4%">
+                            <col style="width:13%">
+                            <col style="width:11%">
                             @if ($showHull)
-                                <col style="width:8%">
+                                <col style="width:7%">
                             @endif
-                            <col style="width:9%">
                             <col>
-                            <col style="width:7%">
-                            <col style="width:12%">
-                            <col style="width:12%">
-                            <col style="width:9%">
+                            <col style="width:6%">
+                            <col style="width:10%">
+                            <col style="width:10%">
+                            <col style="width:8%">
                         </colgroup>
                         <thead>
                             <tr>
                                 <th>NO.</th>
+                                <th>NO. INVOICE</th>
                                 <th>TANGGAL</th>
                                 @if ($showHull)
                                     <th>HULL</th>
                                 @endif
-                                <th>CODE</th>
                                 <th>ITEM</th>
                                 <th>QTY</th>
                                 <th>PANEL</th>
@@ -364,12 +366,12 @@
                                 @php $mr = $it->materialRequest; @endphp
                                 <tr>
                                     <td align="center">{{ $loop->iteration }}</td>
-                                    <td align="center" style="font-size:9pt;">
+                                    <td align="center" style="font-size:8pt;">{{ $mr->no_invoice ?? '-' }}</td>
+                                    <td align="center" style="font-size:8pt;">
                                         {{ $mr->tanggal_request->format('d/m/Y H:i') }}</td>
                                     @if ($showHull)
                                         <td align="center">{{ $mr->project->hull_no ?? '-' }}</td>
                                     @endif
-                                    <td align="center">{{ $it->material->item_code ?? '-' }}</td>
                                     <td>{{ $it->material->deskripsi ?? '-' }}</td>
                                     <td align="center">{{ $fmt($it->qty) }}</td>
                                     <td align="center">{{ $it->panel->nama_panel ?? '-' }}</td>
@@ -388,10 +390,6 @@
             </tr>
         </tbody>
     </table>
-
-    <script>
-        window.addEventListener('load', () => setTimeout(() => window.print(), 300));
-    </script>
 </body>
 
 </html>

@@ -36,8 +36,12 @@ class BreakdownController extends Controller
         $project = $projects->firstWhere('id', (int) $request->project)
             ?? $projects->sortByDesc('id')->first();
 
+        // Hanya revisi aktif tipe BREAKDOWN (Actual tidak ikut)
         $revision = $project
-            ? MtoRevision::where('project_id', $project->id)->where('is_active', true)->first()
+            ? MtoRevision::where('project_id', $project->id)
+                ->tipe(MtoRevision::BREAKDOWN)
+                ->where('is_active', true)
+                ->first()
             : null;
 
         $all = collect();

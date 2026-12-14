@@ -1,5 +1,7 @@
 @php
     $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ''), '0'), '.');
+    $isActual = $revision->tipe === 'actual';
+    $subjudul = $isActual ? 'ACTUAL' : strtoupper($jenis->nama_jenis_mto ?? 'SEMUA JENIS');
 @endphp
 <!DOCTYPE html>
 <html lang="id">
@@ -277,7 +279,7 @@
 
                     <div class="title">
                         MATERIAL TAKE OFF<br>
-                        {{ strtoupper($jenis->nama_jenis_mto ?? 'SEMUA JENIS') }}
+                        {{ $subjudul }}
                     </div>
 
                     <table class="meta">
@@ -287,7 +289,7 @@
                                 {{ $project->jenisKapal->nama_jenis_kapal ?? '-' }}</td>
                             <td class="gap"></td>
                             <td width="7%">Date</td>
-                            <td class="v">: {{ $revision->tanggal_revisi->format('d F Y') }}</td>
+                            <td class="v">: {{ $revision->tanggal_revisi?->format('d F Y') ?? '-' }}</td>
                         </tr>
                         <tr>
                             <td>Dimension</td>
@@ -296,13 +298,15 @@
                             <td>Rev.</td>
                             <td class="v">: {{ $revision->revisi }}</td>
                         </tr>
-                        <tr>
-                            <td>Block / System</td>
-                            <td class="v">: {{ strtoupper($jenis->nama_jenis_mto ?? '-') }}</td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                        </tr>
+                        @unless ($isActual)
+                            <tr>
+                                <td>Block / System</td>
+                                <td class="v">: {{ strtoupper($jenis->nama_jenis_mto ?? '-') }}</td>
+                                <td></td>
+                                <td></td>
+                                <td></td>
+                            </tr>
+                        @endunless
                     </table>
 
                     <table class="items">

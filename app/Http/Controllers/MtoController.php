@@ -9,8 +9,10 @@ use App\Models\MtoItem;
 use App\Models\MtoRevision;
 use App\Models\Panel;
 use App\Models\Project;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -18,40 +20,22 @@ use Illuminate\View\View;
 
 class MtoController extends Controller
 {
-    /* ---------- Daftar + modal revisi baru ---------- */
+    // Item per halaman di tabel MTO
+    private const PER_HALAMAN = 100;
+
+    // false = total Breakdown > Actual hanya diberi peringatan merah (masih bisa disimpan)
+    // true  = total Breakdown > Actual ditolak (UI dan server)
+    private const BLOKIR_MELEBIHI = false;
 
     public function index(Request $request): View
     {
-        $lokasiId = (int) $request->lokasi ?: null;
-        $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
-
-        // Hull di dropdown mengikuti lokasi
-        $projects = Project::query()
-            ->when($lokasiId, fn ($q) => $q->where('lokasi_id', $lokasiId))
-            ->orderBy('hull_no')
-            ->get();
+        [$lokasiId, $lokasis, $projects] = $this->filterLokasi($request);
 
         $project = $projects->firstWhere('id', (int) $request->project) ?? $projects->first();
 
-        $revisions = collect();
-        $revision = null;
+        [$revisions, $revision] = $this->daftarRevisi($request, $project, MtoRevision::BREAKDOWN);
 
-        if ($project) {
-            $revisions = $project->mtoRevisions()
-                ->withCount('items')
-                ->orderByDesc('revisi')
-                ->get();
-
-            // Prioritas: revisi yang dipilih, lalu yang aktif, lalu yang terbaru
-            $revision = $revisions->firstWhere('id', (int) $request->revision)
-                ?? $revisions->firstWhere('is_active', true)
-                ?? $revisions->first();
-        }
-
-        // Master jenis MTO (untuk tab filter dan modal)
         $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
-
-        // Master panel (untuk dropdown di modal)
         $panels = Panel::orderBy('nama_panel')->get(['id', 'nama_panel']);
 
         // Tab jenis: kosong = semua jenis
@@ -64,131 +48,156 @@ class MtoController extends Controller
         $jenisCounts = collect();
 
         if ($revision) {
-            $q = trim((string) $request->q);
-
-            // Jumlah item per jenis, untuk badge di tab
             $jenisCounts = $revision->items()
                 ->selectRaw('jenis_mto_id, count(*) as total')
                 ->groupBy('jenis_mto_id')
                 ->pluck('total', 'jenis_mto_id');
 
-            $items = $revision->items()
-                ->with(['material', 'jenisMto', 'panel'])
+            $items = $this->cariItem($revision, $request)
+                ->with(['material:id,item_code,deskripsi', 'jenisMto:id,nama_jenis_mto', 'panel:id,nama_panel'])
                 ->when($jenisId, fn ($query) => $query->where('jenis_mto_id', $jenisId))
-                ->when($q !== '', fn ($query) => $query->whereHas('material', fn ($m) => $m
-                    ->where('deskripsi', 'like', "%{$q}%")
-                    ->orWhere('item_code', 'like', "%{$q}%")))
-                ->get();
+                ->orderBy('jenis_mto_id')
+                ->orderBy('id')
+                ->paginate(self::PER_HALAMAN)
+                ->withQueryString();
         }
 
-        // ---- Data untuk modal "Revisi Baru" ----
-        $nextRevisi = $revisions->isNotEmpty() ? $revisions->max('revisi') + 1 : 0;
+        // Nomor Rev MTO Actual yang aktif (dipakai sebagai acuan Breakdown)
+        $actualAktifRev = $project ? $this->actualAktifRev($project->id) : null;
 
-        $materialOptions = $project
-            ? Material::orderBy('item_code')->get(['id', 'item_code', 'deskripsi'])
-            : collect();
-
-        // Item semua revisi project ini, dikelompokkan per revisi, untuk fitur "Salin item dari"
-        $revItems = $revisions->isEmpty()
-            ? collect()
-            : MtoItem::whereIn('mto_revision_id', $revisions->pluck('id'))
-                ->get(['mto_revision_id', 'jenis_mto_id', 'material_id', 'panel_id', 'qty_mto'])
-                ->groupBy('mto_revision_id')
-                ->map(fn ($group) => $group->map(fn ($i) => [
-                    'jenis_mto_id' => (string) $i->jenis_mto_id,
-                    'material_id' => (string) $i->material_id,
-                    'panel_id' => (string) $i->panel_id,
-                    'qty_mto' => (float) $i->qty_mto,
-                ])->values());
+        $materialOptions = $this->materialOptions();
+        $projectOptions = $this->projectOptions();
+        $blokirMelebihi = self::BLOKIR_MELEBIHI;
 
         return view('mto.index', compact(
             'lokasis', 'lokasiId',
             'projects', 'project', 'revisions', 'revision',
             'jenisMtos', 'jenisId', 'jenisCounts', 'items',
-            'nextRevisi', 'materialOptions', 'panels', 'revItems'
+            'materialOptions', 'panels',
+            'projectOptions', 'blokirMelebihi', 'actualAktifRev'
         ));
     }
 
-    /* ---------- Simpan revisi + semua itemnya sekaligus ---------- */
-
     public function store(Request $request): RedirectResponse
     {
-        // Item dikirim sebagai satu string JSON (items_json), bukan ratusan field form,
-        // supaya tidak terkena batas max_input_vars PHP.
-        $request->merge([
-            'items' => json_decode((string) $request->items_json, true) ?: [],
-        ]);
-
-        $data = $request->validate([
-            'project_id' => ['required', 'exists:projects,id'],
-            'items' => ['required', 'array', 'min:1', 'max:5000'],
-            'items.*.jenis_mto_id' => ['required', Rule::in(JenisMto::pluck('id')->all())],
-            'items.*.material_id' => ['required', Rule::in(Material::pluck('id')->all())],
-            'items.*.panel_id' => ['required', Rule::in(Panel::pluck('id')->all())],
-            'items.*.qty_mto' => ['required', 'integer', 'min:0', 'max:99999999'],
-        ], [
-            'items.required' => 'Tambahkan minimal satu item sebelum menyimpan.',
-            'items.min' => 'Tambahkan minimal satu item sebelum menyimpan.',
-            'items.*.jenis_mto_id.required' => 'Ada item yang jenis MTO-nya belum dipilih.',
-            'items.*.jenis_mto_id.in' => 'Ada item dengan jenis MTO yang tidak valid.',
-            'items.*.material_id.required' => 'Ada item yang materialnya belum dipilih.',
-            'items.*.material_id.in' => 'Ada item dengan material yang tidak valid.',
-            'items.*.panel_id.required' => 'Ada item yang panelnya belum dipilih.',
-            'items.*.panel_id.in' => 'Ada item dengan panel yang tidak valid.',
-            'items.*.qty_mto.required' => 'Ada item yang qty-nya kosong.',
-            'items.*.qty_mto.integer' => 'Ada item dengan qty yang bukan bilangan bulat.',
-        ]);
+        $data = $this->validasi($request, true);
 
         // Satu kombinasi material + panel hanya boleh sekali dalam satu revisi
-        $keys = collect($data['items'])
-            ->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
+        $keys = collect($data['items'])->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
 
         if ($keys->count() !== $keys->unique()->count()) {
             throw ValidationException::withMessages([
-                'items' => 'Ada kombinasi material dan panel yang dipakai lebih dari sekali. Satu material hanya boleh satu baris per panel dalam satu revisi.',
+                'items' => 'Satu material hanya boleh satu baris per panel dalam satu revisi.',
             ]);
         }
 
-        $revision = DB::transaction(function () use ($data) {
-            $max = MtoRevision::where('project_id', $data['project_id'])->max('revisi');
+        $this->periksaTerhadapActual($data);
 
-            $revision = MtoRevision::create([
-                'project_id' => $data['project_id'],
-                'revisi' => $max === null ? 0 : $max + 1,   // nomor otomatis
-                'tanggal_revisi' => now()->toDateString(),  // tanggal otomatis
-                'is_active' => false,
-            ]);
+        $revision = $this->simpanRevisi($data, MtoRevision::BREAKDOWN);
 
-            $now = now();
-            $rows = collect($data['items'])->map(fn ($i) => [
-                'mto_revision_id' => $revision->id,
-                'jenis_mto_id' => (int) $i['jenis_mto_id'],
-                'material_id' => (int) $i['material_id'],
-                'panel_id' => (int) $i['panel_id'],
-                'qty_mto' => (int) $i['qty_mto'],
-                'created_at' => $now,
-                'updated_at' => $now,
-            ])->all();
-
-            foreach (array_chunk($rows, 500) as $chunk) {
-                MtoItem::insert($chunk);
-            }
-
-            // Revisi pertama project otomatis aktif
-            if ($max === null) {
-                $revision->activate();
-            }
-
-            return $revision;
-        });
-
-        return redirect('/mto?'.http_build_query([
-            'project' => $revision->project_id,
-            'revision' => $revision->id,
-        ]))->with('success', 'Revisi '.$revision->revisi.' berhasil disimpan.');
+        return $this->kembali($revision);
     }
 
-    /* ---------- Aktifkan ---------- */
+    /* ================= MTO Actual ================= */
+
+    public function actual(Request $request): View
+    {
+        [$lokasiId, $lokasis, $projects] = $this->filterLokasi($request);
+
+        $project = $projects->firstWhere('id', (int) $request->project) ?? $projects->first();
+
+        [$revisions, $revision] = $this->daftarRevisi($request, $project, MtoRevision::ACTUAL);
+
+        $items = $revision
+            ? $this->cariItem($revision, $request)
+                ->with('material:id,item_code,deskripsi')
+                ->orderBy('id')
+                ->paginate(self::PER_HALAMAN)
+                ->withQueryString()
+            : collect();
+
+        $materialOptions = $this->materialOptions();
+        $projectOptions = $this->projectOptions();
+
+        return view('mto.actual', compact(
+            'lokasis', 'lokasiId',
+            'projects', 'project', 'revisions', 'revision',
+            'items', 'materialOptions', 'projectOptions'
+        ));
+    }
+
+    public function storeActual(Request $request): RedirectResponse
+    {
+        $data = $this->validasi($request, false);
+
+        $revision = $this->simpanRevisi($data, MtoRevision::ACTUAL);
+
+        return $this->kembali($revision);
+    }
+
+    /* ================= Data untuk modal (JSON) ================= */
+
+    // Daftar revisi satu hull + nomor berikutnya (+ Actual aktif dan nomor Rev-nya untuk Breakdown)
+    public function modalData(Project $project, string $tipe): JsonResponse
+    {
+        abort_unless(in_array($tipe, [MtoRevision::ACTUAL, MtoRevision::BREAKDOWN], true), 404);
+
+        $revs = $project->mtoRevisions()
+            ->tipe($tipe)
+            ->withCount('items')
+            ->orderByDesc('revisi')
+            ->get();
+
+        $data = [
+            'revisions' => $revs->map(fn ($r) => [
+                'id' => (string) $r->id,
+                'revisi' => $r->revisi,
+                'items_count' => $r->items_count,
+            ])->values(),
+            'next_rev' => $revs->isNotEmpty() ? $revs->max('revisi') + 1 : 0,
+        ];
+
+        if ($tipe === MtoRevision::BREAKDOWN) {
+            $actual = $this->actualAktif($project->id);
+
+            // null = hull belum punya Actual aktif; (object) supaya selalu jadi JSON object
+            $data['actual'] = $actual === null ? null : (object) $actual;
+
+            // Nomor Rev Actual aktif yang diikuti Breakdown
+            $data['actual_rev'] = $this->actualAktifRev($project->id);
+
+            // Pilihan material di Breakdown hanya yang ada di Actual aktif hull ini
+            $data['materials'] = $actual === null ? [] : Material::whereIn('id', array_keys($actual))
+                ->orderBy('item_code')
+                ->get(['id', 'item_code', 'deskripsi'])
+                ->map(fn ($m) => [
+                    'id' => (string) $m->id,
+                    'code' => $m->item_code,
+                    'desc' => $m->deskripsi,
+                ])->values();
+        }
+
+        return response()->json($data);
+    }
+
+    // Item satu revisi, untuk fitur "Salin item dari"
+    public function items(MtoRevision $revision): JsonResponse
+    {
+        $items = $revision->items()
+            ->orderBy('id')
+            ->get(['material_id', 'panel_id', 'jenis_mto_id', 'qty_mto'])
+            ->map(fn ($i) => [
+                'material_id' => (string) $i->material_id,
+                'panel_id' => (string) ($i->panel_id ?? ''),
+                'jenis_mto_id' => (string) ($i->jenis_mto_id ?? ''),
+                'qty_mto' => (int) round((float) $i->qty_mto),
+            ])
+            ->values();
+
+        return response()->json($items);
+    }
+
+    /* ================= Aktifkan & Print ================= */
 
     public function activate(MtoRevision $revision): RedirectResponse
     {
@@ -208,8 +217,7 @@ class MtoController extends Controller
             ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
             ->orderBy('id')
             ->get()
-            // Material yang sama di beberapa panel dijumlahkan jadi satu baris,
-            // supaya format template (NO / ITEM / QTY) tidak berubah.
+            // Material yang sama di beberapa panel dijumlahkan jadi satu baris
             ->groupBy('material_id')
             ->map(function ($group) {
                 $first = $group->first();
@@ -225,5 +233,259 @@ class MtoController extends Controller
             'items' => $items,
             'jenis' => $jenisId ? JenisMto::find($jenisId) : null,
         ]);
+    }
+
+    /* ================= Helper ================= */
+
+    private function filterLokasi(Request $request): array
+    {
+        $lokasiId = (int) $request->lokasi ?: null;
+        $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
+
+        $projects = Project::query()
+            ->when($lokasiId, fn ($q) => $q->where('lokasi_id', $lokasiId))
+            ->orderBy('hull_no')
+            ->get();
+
+        return [$lokasiId, $lokasis, $projects];
+    }
+
+    private function daftarRevisi(Request $request, ?Project $project, string $tipe): array
+    {
+        if (! $project) {
+            return [collect(), null];
+        }
+
+        $revisions = $project->mtoRevisions()
+            ->tipe($tipe)
+            ->withCount('items')
+            ->orderByDesc('revisi')
+            ->get();
+
+        // Prioritas: yang dipilih, lalu yang aktif, lalu yang terbaru
+        $revision = $revisions->firstWhere('id', (int) $request->revision)
+            ?? $revisions->firstWhere('is_active', true)
+            ?? $revisions->first();
+
+        return [$revisions, $revision];
+    }
+
+    private function cariItem(MtoRevision $revision, Request $request)
+    {
+        $q = trim((string) $request->q);
+
+        return $revision->items()
+            ->when($q !== '', function ($query) use ($q) {
+                $like = addcslashes($q, '\\%_');
+
+                $query->whereHas('material', fn ($m) => $m
+                    ->where('deskripsi', 'like', "%{$like}%")
+                    ->orWhere('item_code', 'like', "%{$like}%"));
+            });
+    }
+
+    private function materialOptions(): Collection
+    {
+        return Material::orderBy('item_code')->get(['id', 'item_code', 'deskripsi']);
+    }
+
+    // Semua hull untuk pilihan di modal (jumlahnya kecil)
+    private function projectOptions(): Collection
+    {
+        return Project::orderBy('hull_no')
+            ->get(['id', 'hull_no', 'ukuran_kapal', 'lokasi_id'])
+            ->map(fn ($p) => [
+                'id' => (string) $p->id,
+                'lokasi_id' => (string) $p->lokasi_id,
+                'label' => 'Hull '.$p->hull_no.' ('.$p->ukuran_kapal.' Ft)',
+            ])->values();
+    }
+
+    // Nomor Rev MTO Actual yang aktif untuk satu hull, atau null kalau belum ada
+    private function actualAktifRev(int $projectId): ?int
+    {
+        $rev = MtoRevision::tipe(MtoRevision::ACTUAL)
+            ->where('project_id', $projectId)
+            ->where('is_active', true)
+            ->value('revisi');
+
+        return $rev === null ? null : (int) $rev;
+    }
+
+    // Qty MTO Actual aktif satu hull: [material_id => qty], atau null kalau belum ada
+    private function actualAktif(int $projectId): ?array
+    {
+        $revId = MtoRevision::tipe(MtoRevision::ACTUAL)
+            ->where('project_id', $projectId)
+            ->where('is_active', true)
+            ->value('id');
+
+        if (! $revId) {
+            return null;
+        }
+
+        return MtoItem::where('mto_revision_id', $revId)
+            ->pluck('qty_mto', 'material_id')
+            ->map(fn ($q) => (int) $q)
+            ->all();
+    }
+
+    // Breakdown wajib punya Actual aktif; material harus ada di Actual; total per material tidak boleh > Actual (kalau diblokir)
+    private function periksaTerhadapActual(array $data): void
+    {
+        $actual = $this->actualAktif((int) $data['project_id']);
+
+        if ($actual === null) {
+            throw ValidationException::withMessages([
+                'project_id' => 'Hull ini belum punya MTO Actual aktif. Isi MTO Actual dulu.',
+            ]);
+        }
+
+        $rev = $this->actualAktifRev((int) $data['project_id']);
+
+        // Material Breakdown harus ada di MTO Actual aktif hull ini
+        $diLuar = collect($data['items'])
+            ->pluck('material_id')
+            ->map(fn ($v) => (int) $v)
+            ->unique()
+            ->reject(fn ($id) => array_key_exists($id, $actual))
+            ->values();
+
+        if ($diLuar->isNotEmpty()) {
+            $kode = Material::whereIn('id', $diLuar->take(5))->pluck('item_code')->implode(', ');
+
+            throw ValidationException::withMessages([
+                'items' => 'Material tidak ada di MTO Actual Rev '.$rev.' (aktif): '.$kode.($diLuar->count() > 5 ? ' dan lainnya.' : '.'),
+            ]);
+        }
+
+        if (! self::BLOKIR_MELEBIHI) {
+            return;
+        }
+
+        $totals = [];
+        foreach ($data['items'] as $i) {
+            $id = (int) $i['material_id'];
+            $totals[$id] = ($totals[$id] ?? 0) + (int) $i['qty_mto'];
+        }
+
+        $lebih = [];
+        foreach ($totals as $id => $total) {
+            if ($total > ($actual[$id] ?? 0)) {
+                $lebih[] = $id;
+            }
+        }
+
+        if ($lebih) {
+            $kode = Material::whereIn('id', array_slice($lebih, 0, 5))->pluck('item_code')->implode(', ');
+
+            throw ValidationException::withMessages([
+                'items' => 'Total Breakdown melebihi MTO Actual Rev '.$rev.': '.$kode.(count($lebih) > 5 ? ' dan lainnya.' : '.'),
+            ]);
+        }
+    }
+
+    private function validasi(Request $request, bool $breakdown): array
+    {
+        // Item dikirim sebagai satu string JSON supaya tidak kena batas max_input_vars
+        $request->merge([
+            'items' => json_decode((string) $request->items_json, true) ?: [],
+        ]);
+
+        $aturan = [
+            'project_id' => ['required', 'exists:projects,id'],
+            'items' => ['required', 'array', 'min:1', 'max:5000'],
+            'items.*.material_id' => ['required', 'integer'],
+            'items.*.qty_mto' => ['required', 'integer', 'min:0', 'max:99999999'],
+        ];
+
+        if ($breakdown) {
+            // Tabel kecil, aman pakai Rule::in
+            $aturan['items.*.jenis_mto_id'] = ['required', Rule::in(JenisMto::pluck('id')->all())];
+            $aturan['items.*.panel_id'] = ['required', Rule::in(Panel::pluck('id')->all())];
+        }
+
+        $data = $request->validate($aturan, [
+            'project_id.required' => 'Pilih hull terlebih dahulu.',
+            'project_id.exists' => 'Hull tidak valid.',
+            'items.required' => 'Tambahkan minimal satu item sebelum menyimpan.',
+            'items.min' => 'Tambahkan minimal satu item sebelum menyimpan.',
+            'items.max' => 'Maksimal 5000 item per revisi.',
+            'items.*.jenis_mto_id.required' => 'Ada item yang jenis MTO-nya belum dipilih.',
+            'items.*.jenis_mto_id.in' => 'Ada item dengan jenis MTO yang tidak valid.',
+            'items.*.material_id.required' => 'Ada item yang materialnya belum dipilih.',
+            'items.*.material_id.integer' => 'Ada item dengan material yang tidak valid.',
+            'items.*.panel_id.required' => 'Ada item yang panelnya belum dipilih.',
+            'items.*.panel_id.in' => 'Ada item dengan panel yang tidak valid.',
+            'items.*.qty_mto.required' => 'Ada item yang qty-nya kosong.',
+            'items.*.qty_mto.integer' => 'Ada item dengan qty yang bukan bilangan bulat.',
+        ]);
+
+        // Material dicek dengan satu query (Rule::in dengan ribuan id terlalu lambat)
+        $materialIds = collect($data['items'])->pluck('material_id')->map(fn ($v) => (int) $v);
+        $unik = $materialIds->unique()->values();
+
+        if (Material::whereIn('id', $unik)->count() !== $unik->count()) {
+            throw ValidationException::withMessages([
+                'items' => 'Ada item dengan material yang tidak valid.',
+            ]);
+        }
+
+        // Actual tidak punya panel, jadi material tidak boleh dobel
+        if (! $breakdown && $materialIds->count() !== $unik->count()) {
+            throw ValidationException::withMessages([
+                'items' => 'Ada material yang dipakai lebih dari sekali.',
+            ]);
+        }
+
+        return $data;
+    }
+
+    private function simpanRevisi(array $data, string $tipe): MtoRevision
+    {
+        return DB::transaction(function () use ($data, $tipe) {
+            // Nomor revisi dihitung per project DAN tipe
+            $max = MtoRevision::where('project_id', $data['project_id'])
+                ->tipe($tipe)
+                ->max('revisi');
+
+            $revision = MtoRevision::create([
+                'project_id' => $data['project_id'],
+                'tipe' => $tipe,
+                'revisi' => $max === null ? 0 : $max + 1,
+                'tanggal_revisi' => now()->toDateString(),
+                'is_active' => false,
+            ]);
+
+            $now = now();
+            $rows = collect($data['items'])->map(fn ($i) => [
+                'mto_revision_id' => $revision->id,
+                'material_id' => (int) $i['material_id'],
+                'panel_id' => isset($i['panel_id']) ? (int) $i['panel_id'] : null,
+                'jenis_mto_id' => isset($i['jenis_mto_id']) ? (int) $i['jenis_mto_id'] : null,
+                'qty_mto' => (int) $i['qty_mto'],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ])->all();
+
+            foreach (array_chunk($rows, 500) as $chunk) {
+                MtoItem::insert($chunk);
+            }
+
+            // Revisi pertama per tipe otomatis aktif
+            if ($max === null) {
+                $revision->activate();
+            }
+
+            return $revision;
+        });
+    }
+
+    private function kembali(MtoRevision $revision): RedirectResponse
+    {
+        return redirect('/mto/'.$revision->tipe.'?'.http_build_query([
+            'project' => $revision->project_id,
+            'revision' => $revision->id,
+        ]))->with('success', 'Revisi '.$revision->revisi.' berhasil disimpan.');
     }
 }
