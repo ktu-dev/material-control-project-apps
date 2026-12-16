@@ -100,7 +100,7 @@
                     <div class="grid grid-cols-12 items-end gap-x-2 gap-y-2 px-3 py-3 md:items-center"
                         :data-row="row.uid">
                         <div class="relative min-w-0"
-                            :class="isActual ? 'col-span-7 md:col-span-9' : 'col-span-12 md:col-span-4'"
+                            :class="isActual ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-4'"
                             @click.outside="row.open = false">
                             <label
                                 class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Material</label>
@@ -131,8 +131,7 @@
                                                 @mousedown.prevent="pilihMaterial(row, m)" @mousemove="row.hi = i"
                                                 :disabled="isActual && dipakai(m.id, row)"
                                                 :class="[row.hi === i ? 'bg-brand-700/10' : '', (isActual && dipakai(m.id,
-                                                    row)) ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-                                                ]"
+                                                    row)) ? 'cursor-not-allowed opacity-50' : 'cursor-pointer']"
                                                 class="flex w-full flex-col gap-0.5 px-3 py-2 text-left sm:flex-row sm:items-center sm:gap-3">
                                                 <span
                                                     class="text-sm font-semibold text-slate-900 sm:w-44 sm:shrink-0 sm:truncate"
@@ -165,19 +164,20 @@
                                     @endforeach
                                 </select>
                             </div>
-                            <div class="col-span-7 md:col-span-2">
-                                <label
-                                    class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
-                                <select x-model="row.jenis_mto_id"
-                                    :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
-                                    class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
-                                    <option value="">Pilih jenis</option>
-                                    @foreach ($jenisMtos as $j)
-                                        <option value="{{ $j->id }}">{{ $j->nama_jenis_mto }}</option>
-                                    @endforeach
-                                </select>
-                            </div>
                         @endunless
+
+                        <div class="col-span-7" :class="isActual ? 'md:col-span-3' : 'md:col-span-2'">
+                            <label
+                                class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
+                            <select x-model="row.jenis_mto_id"
+                                :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
+                                class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                                <option value="">Pilih jenis</option>
+                                @foreach ($jenisMtos as $j)
+                                    <option value="{{ $j->id }}">{{ $j->nama_jenis_mto }}</option>
+                                @endforeach
+                            </select>
+                        </div>
 
                         <div class="md:col-span-2" :class="'col-span-4'">
                             <label
@@ -281,20 +281,21 @@
                         .qty_mto === null);
                 },
                 isComplete(r) {
-                    return r.material_id && this.isQtyOk(r.qty_mto) && (isActual || (r.panel_id && r.jenis_mto_id));
+                    return r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto) && (isActual || r.panel_id);
                 },
                 filledRows() {
                     return this.rows.filter(r => !this.isBlank(r));
                 },
                 dipakai(id, row) {
-                    return this.rows.some(r => r !== row && r.material_id === id);
+                    return !!row.jenis_mto_id && this.rows.some(r => r !== row && r.material_id === id && r.jenis_mto_id ===
+                        row.jenis_mto_id);
                 },
 
                 hitung() {
                     const t = {};
                     for (const r of this.rows) {
                         if (r.material_id && this.isQtyOk(r.qty_mto)) t[r.material_id] = (t[r.material_id] || 0) + r
-                        .qty_mto;
+                            .qty_mto;
                     }
                     const over = [];
                     let total = 0;
@@ -436,12 +437,13 @@
                     }
                     const seen = new Set();
                     for (const r of filled) {
-                        const key = isActual ? r.material_id : r.material_id + '-' + r.panel_id;
+                        const key = isActual ? r.material_id + '-' + r.jenis_mto_id : r.material_id + '-' + r.panel_id;
                         if (seen.has(key)) {
                             e.preventDefault();
                             r.err = true;
                             this.formError = 'Material ' + byId[r.material_id].code + (isActual ?
-                                ' dipakai lebih dari sekali.' : ' di panel yang sama muncul lebih dari sekali.');
+                                ' dipakai lebih dari sekali pada jenis yang sama.' :
+                                ' di panel yang sama muncul lebih dari sekali.');
                             return;
                         }
                         seen.add(key);
@@ -451,17 +453,16 @@
                         this.formError = 'Total Breakdown melebihi MTO Actual. Perbaiki baris yang merah.';
                         return;
                     }
-                    this.$refs.itemsJson.value = JSON.stringify(filled.map(r => isActual ?
-                        {
-                            material_id: r.material_id,
-                            qty_mto: r.qty_mto
-                        } :
-                        {
-                            jenis_mto_id: r.jenis_mto_id,
-                            material_id: r.material_id,
-                            panel_id: r.panel_id,
-                            qty_mto: r.qty_mto
-                        }));
+                    this.$refs.itemsJson.value = JSON.stringify(filled.map(r => isActual ? {
+                        jenis_mto_id: r.jenis_mto_id,
+                        material_id: r.material_id,
+                        qty_mto: r.qty_mto
+                    } : {
+                        jenis_mto_id: r.jenis_mto_id,
+                        material_id: r.material_id,
+                        panel_id: r.panel_id,
+                        qty_mto: r.qty_mto
+                    }));
                 },
             };
         }

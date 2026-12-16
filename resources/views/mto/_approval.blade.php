@@ -64,8 +64,8 @@
                                                 <th class="px-2 py-1.5">Material</th>
                                                 @if ($isBreakdown)
                                                     <th class="px-2 py-1.5">Panel</th>
-                                                    <th class="px-2 py-1.5">Jenis</th>
                                                 @endif
+                                                <th class="px-2 py-1.5">Jenis</th>
                                                 <th class="px-2 py-1.5 text-right">Qty</th>
                                             </tr>
                                         </thead>
@@ -82,16 +82,16 @@
                                                     @if ($isBreakdown)
                                                         <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
                                                             {{ $editPanels[$row['panel_id'] ?? 0] ?? '-' }}</td>
-                                                        <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
-                                                            {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
                                                     @endif
+                                                    <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                                                        {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
                                                     <td
                                                         class="whitespace-nowrap px-2 py-1.5 text-right font-semibold text-slate-900">
                                                         {{ $fmtA($row['qty_mto']) }}</td>
                                                 </tr>
                                             @empty
                                                 <tr>
-                                                    <td colspan="{{ $isBreakdown ? 4 : 2 }}"
+                                                    <td colspan="{{ $isBreakdown ? 4 : 3 }}"
                                                         class="px-2 py-3 text-center text-slate-400">Tidak ada item</td>
                                                 </tr>
                                             @endforelse

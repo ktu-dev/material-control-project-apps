@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 class MtoRevision extends Model
 {
@@ -30,24 +31,26 @@ class MtoRevision extends Model
         return $this->hasMany(MtoItem::class);
     }
 
-    public function scopeTipe(Builder $query, string $tipe): Builder
-    {
-        return $query->where('tipe', $tipe);
-    }
-
     public function edits(): HasMany
     {
         return $this->hasMany(MtoRevisionEdit::class);
     }
 
-    // Aktifkan revisi ini, nonaktifkan revisi lain di project DAN tipe yang sama
+    public function scopeTipe(Builder $query, string $tipe): Builder
+    {
+        return $query->where('tipe', $tipe);
+    }
+
+    // Aktifkan revisi ini, nonaktifkan semua revisi lain di hull + tipe yang sama
     public function activate(): void
     {
-        static::where('project_id', $this->project_id)
-            ->where('tipe', $this->tipe)
-            ->where('id', '!=', $this->id)
-            ->update(['is_active' => false]);
+        DB::transaction(function () {
+            static::where('project_id', $this->project_id)
+                ->where('tipe', $this->tipe)
+                ->where('id', '!=', $this->id)
+                ->update(['is_active' => false]);
 
-        $this->update(['is_active' => true]);
+            $this->update(['is_active' => true]);
+        });
     }
 }

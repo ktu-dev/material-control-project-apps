@@ -1,7 +1,9 @@
 @php
     $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ''), '0'), '.');
     $isActual = $revision->tipe === 'actual';
-    $subjudul = $isActual ? 'ACTUAL' : strtoupper($jenis->nama_jenis_mto ?? 'SEMUA JENIS');
+    // Contoh: "ELECTRICAL - PLANNER" (Actual) atau "ELECTRICAL - BREAKDOWN"; tanpa filter = "SEMUA MTO - ..."
+    $namaJenis = $jenis ? strtoupper($jenis->nama_jenis_mto) : 'SEMUA MTO';
+    $subjudul = $namaJenis . ' - ' . ($isActual ? 'PLANNER' : 'BREAKDOWN');
 @endphp
 <!DOCTYPE html>
 <html lang="id">
@@ -92,7 +94,7 @@
             text-align: center;
             font-weight: bold;
             font-size: 12pt;
-            margin: 3mm 0 2mm;
+            margin: 2mm 0 1mm;
             line-height: 1.05;
         }
 
@@ -163,8 +165,9 @@
         table.meta {
             width: 100%;
             border-collapse: separate;
-            border-spacing: 0 1.2mm;
-            margin-bottom: 4mm;
+            border-spacing: 0 0.3mm;
+            margin-bottom: 1.5mm;
+            line-height: 1.1;
         }
 
         table.meta td {
@@ -191,7 +194,8 @@
         table.items th,
         table.items td {
             border: 1px solid #000;
-            padding: 2mm 2.5mm;
+            padding: 0.5mm 2.5mm;
+            line-height: 1.15;
         }
 
         table.items th {
@@ -200,9 +204,6 @@
             background: #fff;
         }
 
-        table.items td {
-            height: 8mm;
-        }
 
         table.items thead {
             display: table-header-group;
@@ -298,15 +299,14 @@
                             <td>Rev.</td>
                             <td class="v">: {{ $revision->revisi }}</td>
                         </tr>
-                        @unless ($isActual)
-                            <tr>
-                                <td>Block / System</td>
-                                <td class="v">: {{ strtoupper($jenis->nama_jenis_mto ?? '-') }}</td>
-                                <td></td>
-                                <td></td>
-                                <td></td>
-                            </tr>
-                        @endunless
+                        {{-- Block / System: jenis MTO dari filter, kosong = semua MTO --}}
+                        <tr>
+                            <td>Block / System</td>
+                            <td class="v">: {{ $namaJenis }}</td>
+                            <td></td>
+                            <td></td>
+                            <td></td>
+                        </tr>
                     </table>
 
                     <table class="items">
