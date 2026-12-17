@@ -4,7 +4,9 @@
 
 @section('content')
     @php
-        $rows = old('items') ?: [['material_id' => '', 'qty' => '', 'panel_id' => '', 'remark' => '']];
+        $rows = old('items') ?: [
+            ['material_id' => '', 'qty' => '', 'panel_id' => '', 'jenis_mto_id' => '', 'remark' => ''],
+        ];
         $field =
             'block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20';
         $labelCls = 'mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500';
@@ -15,8 +17,8 @@
             <i class="bi bi-arrow-left"></i> Kembali
         </a>
         <h1 class="mt-2 text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Request Material Baru</h1>
-        <p class="mt-1 text-sm text-slate-500">Isi material, qty, dan lokasi/panel. Klik Tambah Item untuk baris berikutnya.
-        </p>
+        <p class="mt-1 text-sm text-slate-500">Isi material, panel, jenis MTO, dan qty. Material yang tersedia sesuai MTO
+            hull yang dipilih. Klik Tambah Item untuk baris berikutnya.</p>
     </div>
 
     @if ($all->isEmpty())
@@ -53,6 +55,11 @@
         @if (!$project)
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
                 Belum ada hull di lokasi ini.
+            </div>
+        @elseif (!$hasMto)
+            <div class="rounded-xl border border-amber-200 bg-amber-50 px-4 py-6 text-center text-sm text-amber-800">
+                Hull {{ $project->hull_no }} belum punya MTO Actual aktif, jadi belum bisa request material.
+                Buat dan aktifkan MTO Actual hull ini dulu.
             </div>
         @else
             @if ($errors->any())

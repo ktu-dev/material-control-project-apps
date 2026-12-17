@@ -372,7 +372,13 @@
                                     @if ($showHull)
                                         <td align="center">{{ $mr->project->hull_no ?? '-' }}</td>
                                     @endif
-                                    <td>{{ $it->material->deskripsi ?? '-' }}</td>
+                                    <td>
+                                        {{ $it->material->deskripsi ?? '-' }}
+                                        @if ($it->jenisMto)
+                                            <br><span style="font-size:8pt;">Jenis:
+                                                {{ $it->jenisMto->nama_jenis_mto }}</span>
+                                        @endif
+                                    </td>
                                     <td align="center">{{ $fmt($it->qty) }}</td>
                                     <td align="center">{{ $it->panel->nama_panel ?? '-' }}</td>
                                     <td style="font-size:9pt;">{{ $it->remark ?? '-' }}</td>

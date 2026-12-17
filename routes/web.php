@@ -34,6 +34,7 @@ Route::middleware('auth')->group(function () {
     Route::patch('/summary/{project}/status', [SummaryController::class, 'updateStatus']);
     Route::get('/material-requests', [MaterialRequestController::class, 'index']);
     Route::get('/breakdown', [BreakdownController::class, 'index']);
+    Route::get('/breakdown/{project}/print', [BreakdownController::class, 'print']);
     Route::get('/sisa-mto', [SisaMtoController::class, 'index']);
     Route::get('/material-requests/print', [MaterialRequestController::class, 'print']);
 

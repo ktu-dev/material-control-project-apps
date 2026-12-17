@@ -5,8 +5,9 @@
 @section('content')
     @php
         $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, ',', '.'), '0'), ',');
+        $pct = fn($r) => $r->persen === null ? '-' : $fmt($r->persen) . '%';
 
-        // Label MR (sama seperti Summary): tanggal + jam, atau "ke-N" kalau jam 00:00 dan ada beberapa MR sehari
+        // Label tab MR: tanggal + jam, atau "ke-N" kalau jam 00:00 dan ada beberapa MR sehari
         $lblDate = fn($mr) => strtoupper($mr->tanggal_request->format('d M Y'));
         $sameDay = $allMrs->groupBy(fn($m) => $m->tanggal_request->format('Y-m-d'));
         $lblTime = function ($mr) use ($sameDay) {
@@ -18,6 +19,9 @@
             return $g->count() > 1 ? 'ke-' . ($g->search(fn($x) => $x->id === $mr->id) + 1) : '';
         };
         $label = fn($mr) => trim($lblDate($mr) . ' ' . $lblTime($mr));
+
+        // Label remark: "MR 17 DEC" (tanpa jam)
+        $dayLabel = fn($tanggal) => 'MR ' . strtoupper($tanggal->format('d M'));
 
         $base = [
             'lokasi' => $lokasiId,
@@ -102,11 +106,21 @@
     </style>
 
     <div class="mx-auto min-w-0 max-w-7xl">
-        {{-- Header --}}
-        <div class="mb-4">
-            <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Breakdown</h1>
-            <p class="mt-1 text-sm text-slate-500">MTO revisi aktif dibandingkan request, dipecah per panel, lengkap dengan
-                riwayat tiap MR.</p>
+        {{-- Header + tombol Print --}}
+        <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+                <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Breakdown</h1>
+                <p class="mt-1 text-sm text-slate-500">MTO revisi aktif dibandingkan request, dipecah per panel, lengkap
+                    dengan riwayat hari request.</p>
+            </div>
+
+            @if ($project && $revision && $allMrs->isNotEmpty())
+                <a href="{{ url('/breakdown/' . $project->id . '/print?' . http_build_query(array_filter(['mr' => $selectedMr->id ?? null, 'panel' => $panelId, 'status' => $status, 'q' => $q !== '' ? $q : null]))) }}"
+                    target="_blank"
+                    class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
+                    <i class="bi bi-printer"></i> Print
+                </a>
+            @endif
         </div>
 
         {{-- Filter --}}
@@ -236,10 +250,18 @@
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
                 Hull {{ $project->hull_no }} belum punya Material Request.</div>
         @else
-            {{-- Tab MR --}}
+            {{-- Tab MR: "Semua MR" (default) lalu satu tab per MR --}}
             <div id="mrTabs"
                 class="mb-4 flex w-full max-w-full gap-1.5 overflow-x-auto overscroll-x-contain px-0.5 pb-2 [-webkit-overflow-scrolling:touch]"
                 style="touch-action: pan-x pan-y;">
+                @php $allOn = !$selectedMr; @endphp
+                <a href="{{ url('/breakdown?' . http_build_query(array_merge($base, ['mr' => null, 'status' => $status]))) }}"
+                    @if ($allOn) data-mr-active @endif
+                    class="shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-center leading-tight {{ $allOn ? 'bg-slate-900 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100' }}">
+                    <span class="block text-sm font-semibold">SEMUA MR</span>
+                    <span class="block text-[11px] font-medium opacity-70">{{ $allMrs->count() }} request</span>
+                </a>
+
                 @foreach ($allMrs as $m)
                     @php $on = $selectedMr && $selectedMr->id === $m->id; @endphp
                     <a href="{{ url('/breakdown?' . http_build_query(array_merge($base, ['mr' => $m->id, 'status' => $status]))) }}"
@@ -255,8 +277,13 @@
             <div class="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
                 <p class="text-sm font-semibold text-slate-900">
                     Hull {{ $project->hull_no }} &middot; MTO Rev {{ $revision->revisi }}
-                    <span class="block font-normal text-slate-500 sm:inline">&middot; akumulasi sampai MR
-                        {{ $label($selectedMr) }}</span>
+                    <span class="block font-normal text-slate-500 sm:inline">
+                        @if ($selectedMr)
+                            &middot; akumulasi sampai MR {{ $label($selectedMr) }}
+                        @else
+                            &middot; akumulasi semua request ({{ $allMrs->count() }} MR)
+                        @endif
+                    </span>
                 </p>
                 <div class="mt-3 grid grid-cols-3 gap-2 text-center">
                     @foreach ($tiles as $key => [$name, $color])
@@ -308,8 +335,8 @@
                                 <p class="mt-1 break-words text-sm font-medium leading-snug text-slate-900">
                                     {{ $r->deskripsi }}</p>
 
-                                {{-- MTO / Req / Sisa --}}
-                                <dl class="mt-3 grid grid-cols-3 divide-x divide-slate-200 rounded-lg bg-slate-50 py-2">
+                                {{-- MTO / Req / Sisa / Persentase --}}
+                                <dl class="mt-3 grid grid-cols-4 divide-x divide-slate-200 rounded-lg bg-slate-50 py-2">
                                     <div class="min-w-0 px-1 text-center">
                                         <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">MTO
                                         </dt>
@@ -328,6 +355,13 @@
                                         <dd
                                             class="break-words text-base font-bold leading-tight {{ $r->sisa < 0 ? 'text-red-600' : 'text-slate-900' }}">
                                             {{ $fmt($r->sisa) }}</dd>
+                                    </div>
+                                    <div class="min-w-0 px-1 text-center">
+                                        <dt class="text-[9px] font-semibold uppercase tracking-wide text-slate-500">
+                                            Persentase</dt>
+                                        <dd
+                                            class="break-words text-base font-bold leading-tight {{ $r->persen !== null && $r->persen > 100 ? 'text-red-600' : 'text-slate-900' }}">
+                                            {{ $pct($r) }}</dd>
                                     </div>
                                 </dl>
 
@@ -352,23 +386,18 @@
                                 @endif
                             </div>
 
-                            {{-- Riwayat request --}}
-                            @php $mrList = $mrs->filter(fn ($mr) => ($r->hist[$mr->id] ?? 0) > 0); @endphp
-                            @if ($mrList->isNotEmpty())
+                            {{-- Remark: hari request (tanpa jam) --}}
+                            @if (count($r->days) > 0)
                                 <details class="group border-t border-slate-100 text-xs">
                                     <summary
                                         class="flex cursor-pointer list-none items-center justify-between gap-2 bg-slate-50 px-3.5 py-2.5 font-semibold text-slate-900">
-                                        <span>Riwayat request ({{ $mrList->count() }})</span>
+                                        <span>Remark ({{ count($r->days) }} hari)</span>
                                         <i
                                             class="bi bi-chevron-down text-slate-400 transition-transform group-open:rotate-180"></i>
                                     </summary>
                                     <div class="divide-y divide-slate-100 px-3.5">
-                                        @foreach ($mrList as $mr)
-                                            <div class="flex items-start justify-between gap-3 py-2 text-slate-700">
-                                                <span class="min-w-0 break-words">MR {{ $label($mr) }}</span>
-                                                <span
-                                                    class="shrink-0 font-bold text-slate-900">{{ $fmt($r->hist[$mr->id]) }}</span>
-                                            </div>
+                                        @foreach ($r->days as $d)
+                                            <div class="py-2 text-slate-700">{{ $dayLabel($d) }}</div>
                                         @endforeach
                                     </div>
                                 </details>
@@ -404,41 +433,56 @@
                                     @endforeach
                                 @endif
                                 <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-right">MTO</th>
-                                <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-right">Acc. Req</th>
+                                <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-right">Request</th>
                                 <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-right">Sisa</th>
+                                <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-right">Persentase</th>
                                 <th class="border-b border-slate-200 bg-slate-50 px-4 py-3 text-center">Status</th>
+                                <th class="min-w-[6rem] border-b border-slate-200 bg-slate-50 px-4 py-3 text-left">Remark
+                                </th>
                             </tr>
                         </thead>
                         <tbody>
                             @foreach ($list as $r)
                                 <tr class="hover:bg-slate-50">
                                     <td
-                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 font-medium text-slate-900">
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 align-top font-medium text-slate-900">
                                         {{ $r->item_code }}</td>
-                                    <td class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-slate-600">
+                                    <td
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 align-top text-slate-600">
                                         {{ $r->panel }}</td>
-                                    <td class="border-b border-slate-100 px-4 py-2.5 text-slate-800">{{ $r->deskripsi }}
-                                    </td>
+                                    <td class="border-b border-slate-100 px-4 py-2.5 align-top text-slate-800">
+                                        {{ $r->deskripsi }}</td>
                                     @if ($showRevs)
                                         @foreach ($revisions as $rv)
                                             <td
-                                                class="w-px whitespace-nowrap border-b border-slate-100 px-1.5 py-2.5 text-center text-[11px] text-slate-500">
+                                                class="w-px whitespace-nowrap border-b border-slate-100 px-1.5 py-2.5 text-center align-top text-[11px] text-slate-500">
                                                 {{ $fmt($r->revs[$rv->id] ?? 0) }}
                                             </td>
                                         @endforeach
                                     @endif
                                     <td
-                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right font-bold text-slate-900">
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right align-top font-bold text-slate-900">
                                         {{ $fmt($r->qty_mto) }}</td>
                                     <td
-                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right text-slate-700">
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right align-top text-slate-700">
                                         {{ $fmt($r->qty_req) }}</td>
                                     <td
-                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right font-bold {{ $r->sisa < 0 ? 'text-red-600' : 'text-slate-900' }}">
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right align-top font-bold {{ $r->sisa < 0 ? 'text-red-600' : 'text-slate-900' }}">
                                         {{ $fmt($r->sisa) }}</td>
-                                    <td class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-center">
+                                    <td
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-right align-top font-semibold {{ $r->persen !== null && $r->persen > 100 ? 'text-red-600' : 'text-slate-700' }}">
+                                        {{ $pct($r) }}</td>
+                                    <td
+                                        class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-center align-top">
                                         <span class="inline-block rounded px-2 py-0.5 text-[11px] font-bold uppercase"
                                             style="{{ $statStyle[$r->status] }}">{{ $r->status }}</span>
+                                    </td>
+                                    <td class="border-b border-slate-100 px-4 py-2.5 align-top text-xs text-slate-600">
+                                        @forelse ($r->days as $d)
+                                            <div class="whitespace-nowrap">{{ $dayLabel($d) }}</div>
+                                        @empty
+                                            <span class="text-slate-300">-</span>
+                                        @endforelse
                                     </td>
                                 </tr>
                             @endforeach

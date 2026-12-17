@@ -10,6 +10,7 @@ use App\Models\Project;
 use App\Models\RequestItem;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
@@ -57,24 +58,16 @@ class SummaryController extends Controller
         $allMrs = collect();
         $mrs = collect();
         $selectedMr = null;
-        $cells = collect();
-        $notes = collect();
+        $remarks = collect();
 
         if ($project && $revision) {
             $allMrs = MaterialRequest::where('project_id', $project->id)
                 ->orderBy('tanggal_request')->orderBy('id')->get();
 
-            // Default: MR terakhir (akumulasi semua request)
-            $selectedMr = $allMrs->firstWhere('id', (int) $request->mr) ?? $allMrs->last();
-
-            $mrs = $allMrs;
-            if ($selectedMr) {
-                $idx = $allMrs->search(fn ($m) => $m->id === $selectedMr->id);
-                $mrs = $allMrs->take($idx + 1)->values();
-            }
+            [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
             $rows = $this->rows($revisions, $revision, $mrs->pluck('id'));
-            [$cells, $notes] = $this->matrix($mrs->pluck('id'));
+            $remarks = $this->remarks($mrs);
         }
 
         $list = $this->filter($rows, $request->status);
@@ -88,7 +81,7 @@ class SummaryController extends Controller
 
         return view('summary.index', compact(
             'lokasis', 'lokasiId', 'projects', 'project', 'revisions', 'revision', 'rows', 'list',
-            'allMrs', 'mrs', 'selectedMr', 'cells', 'notes', 'hullStatus', 'statuses'
+            'allMrs', 'mrs', 'selectedMr', 'remarks', 'hullStatus', 'statuses'
         ));
     }
 
@@ -122,13 +115,10 @@ class SummaryController extends Controller
         $allMrs = MaterialRequest::where('project_id', $project->id)
             ->orderBy('tanggal_request')->orderBy('id')->get();
 
-        // Default: MR terakhir (akumulasi semua request)
-        $selectedMr = $allMrs->firstWhere('id', (int) $request->mr) ?? $allMrs->last();
-        $mrs = $selectedMr
-            ? $allMrs->take($allMrs->search(fn ($m) => $m->id === $selectedMr->id) + 1)->values()
-            : collect();
+        [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
         $rows = $this->rows($revisions, $revision, $mrs->pluck('id'));
+        $remarks = $this->remarks($mrs);
 
         $status = in_array($request->status, ['BOROS', 'KURANG REQ', 'SESUAI MTO'], true)
             ? $request->status
@@ -146,9 +136,28 @@ class SummaryController extends Controller
         $hullStatusLabel = self::STATUSES[$project->status ?? 'open'] ?? 'Open';
 
         return view('summary.print', compact(
-            'project', 'revision', 'revisions', 'selectedMr', 'list', 'status',
+            'project', 'revision', 'revisions', 'selectedMr', 'list', 'status', 'remarks',
             'lokasiNama', 'hullStatusLabel'
         ));
+    }
+
+    /**
+     * Pilih MR: tanpa pilihan (atau id tidak ditemukan) = semua MR.
+     * MR tertentu = akumulasi dari MR pertama sampai MR itu.
+     *
+     * @return array{0: ?MaterialRequest, 1: Collection}
+     */
+    private function pilihMr(Collection $allMrs, int $mrId): array
+    {
+        $selected = $mrId ? $allMrs->firstWhere('id', $mrId) : null;
+
+        if (! $selected) {
+            return [null, $allMrs];
+        }
+
+        $idx = $allMrs->search(fn ($m) => $m->id === $selected->id);
+
+        return [$selected, $allMrs->take($idx + 1)->values()];
     }
 
     // Summary memakai MTO Actual (Breakdown tidak ikut). Status mengacu ke Actual yang aktif.
@@ -216,6 +225,8 @@ class SummaryController extends Controller
                     'qty_mto' => $b['mto'],
                     'qty_req' => $req,
                     'sisa' => $b['sisa'],
+                    // Persentase request terhadap MTO; null kalau MTO 0
+                    'persen' => $b['mto'] > 0 ? round($req / $b['mto'] * 100, 1) : null,
                     'status' => $b['status'],
                     'revs' => $revs,
                 ];
@@ -231,22 +242,31 @@ class SummaryController extends Controller
             ->values();
     }
 
-    private function matrix(Collection $mrIds): array
+    /**
+     * Riwayat request per material, digabung per hari:
+     * [material_id => [['tanggal' => Carbon, 'qty' => float], ...]] urut dari yang terlama.
+     */
+    private function remarks(Collection $mrs): Collection
     {
-        $byMaterial = RequestItem::query()
-            ->whereIn('material_request_id', $mrIds)
-            ->with('panel:id,nama_panel')
+        if ($mrs->isEmpty()) {
+            return collect();
+        }
+
+        $byId = $mrs->keyBy('id');
+
+        return RequestItem::query()
+            ->whereIn('material_request_id', $mrs->pluck('id'))
+            ->groupBy('material_request_id', 'material_id')
+            ->selectRaw('material_request_id, material_id, SUM(qty) as total')
             ->get()
-            ->groupBy('material_id');
-
-        $cells = $byMaterial->map(fn ($g) => $g->groupBy('material_request_id')
-            ->map(fn ($x) => round((float) $x->sum('qty'), 3)));
-
-        $notes = $byMaterial->map(fn ($g) => $g->groupBy('material_request_id')
-            ->map(fn ($x) => $x->map(fn ($i) => ($i->panel?->nama_panel ?? 'Tanpa panel')
-                .': '.(float) $i->qty)
-                ->implode("\n")));
-
-        return [$cells, $notes];
+            ->groupBy('material_id')
+            ->map(fn ($g) => $g
+                ->groupBy(fn ($x) => $byId[$x->material_request_id]->tanggal_request->format('Y-m-d'))
+                ->map(fn ($d, $tgl) => [
+                    'tanggal' => Carbon::parse($tgl),
+                    'qty' => round((float) $d->sum('total'), 3),
+                ])
+                ->sortKeys()
+                ->values());
     }
 }

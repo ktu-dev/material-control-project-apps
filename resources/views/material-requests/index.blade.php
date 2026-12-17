@@ -5,13 +5,13 @@
 @section('content')
     @php
         $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, ',', '.'), '0'), ',');
-        $canCreate = in_array(auth()->user()->role, ['superadmin', 'project', 'production']);
+        $me = auth()->user();
+        $canCreate = in_array($me->role, ['superadmin', 'project', 'production']);
+        $canEdit = fn($mr) => in_array($me->role, ['superadmin', 'project', 'production']);
+        $showAksi = in_array($me->role, ['superadmin', 'project', 'production']);
         $ctl =
             'h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10';
         $cell = 'min-w-[7.5rem] flex-1';
-        $me = auth()->user();
-        $canEdit = fn($mr) => $me->role === 'project';
-        $showAksi = $me->role === 'project';
     @endphp
 
     {{-- Filter: HP tersusun ke bawah (1 kolom), web tetap satu baris --}}
@@ -102,6 +102,12 @@
                 @endif
             </div>
         </div>
+
+        @if (session('success') && $me->role !== 'superadmin')
+            <div class="mb-3 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
+                {{ session('success') }}
+            </div>
+        @endif
 
         {{-- Filter: web satu baris, HP tersusun ke bawah --}}
         <form method="GET" action="{{ url('/material-requests') }}" class="rq-filter mb-3">
@@ -203,7 +209,10 @@
                                 {{ $fmt($item->qty) }}</span>
                         </div>
                         <p class="mt-1.5 text-xs text-slate-500">
-                            Hull {{ $mr->project->hull_no ?? '-' }} · {{ $item->panel->nama_panel ?? '-' }} ·
+                            Hull {{ $mr->project->hull_no ?? '-' }} · {{ $item->panel->nama_panel ?? '-' }}
+                            · {{ $item->jenisMto->nama_jenis_mto ?? '-' }}
+                        </p>
+                        <p class="mt-0.5 text-xs text-slate-500">
                             {{ $mr->tanggal_request->format('d M Y H:i') }} · {{ $mr->creator->username ?? '-' }}
                         </p>
                         @if ($item->remark)
@@ -219,13 +228,14 @@
                     <table class="w-full divide-y divide-slate-200 text-sm">
                         <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                             <tr>
-                                <th class="whitespace-nowrap px-4 py-3">No Invoice</th>
-                                <th class="whitespace-nowrap px-4 py-3">Tanggal</th>
-                                <th class="whitespace-nowrap px-4 py-3">Hull</th>
+                                <th class="whitespace-nowrap px-4 py-3">Invoice</th>
                                 <th class="px-4 py-3">Material</th>
-                                <th class="px-4 py-3 text-right">Qty</th>
+                                <th class="whitespace-nowrap px-4 py-3">Hull</th>
                                 <th class="whitespace-nowrap px-4 py-3">Panel</th>
+                                <th class="whitespace-nowrap px-4 py-3">Jenis MTO</th>
+                                <th class="whitespace-nowrap px-4 py-3 text-right">Qty Request</th>
                                 <th class="px-4 py-3">Remark</th>
+                                <th class="whitespace-nowrap px-4 py-3">Tanggal</th>
                                 <th class="whitespace-nowrap px-4 py-3">Oleh</th>
                                 @if ($showAksi)
                                     <th class="whitespace-nowrap px-4 py-3">Aksi</th>
@@ -243,25 +253,26 @@
                                                 class="ml-1 rounded bg-amber-100 px-1.5 text-[10px] font-semibold text-amber-800">Pending</span>
                                         @endif
                                     </td>
-                                    <td class="whitespace-nowrap px-4 py-3">
-                                        <span
-                                            class="block font-medium text-slate-800">{{ $mr->tanggal_request->format('d M Y') }}</span>
-                                        <span
-                                            class="block text-xs text-slate-400">{{ $mr->tanggal_request->format('H:i') }}</span>
-                                    </td>
-                                    <td class="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                                        {{ $mr->project->hull_no ?? '-' }}</td>
                                     <td class="px-4 py-3">
                                         <span
                                             class="font-medium text-slate-900">{{ $item->material->item_code ?? '-' }}</span>
                                         <span
                                             class="block text-xs text-slate-500">{{ $item->material->deskripsi ?? '' }}</span>
                                     </td>
-                                    <td class="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">
-                                        {{ $fmt($item->qty) }}</td>
+                                    <td class="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+                                        {{ $mr->project->hull_no ?? '-' }}</td>
                                     <td class="whitespace-nowrap px-4 py-3 text-slate-700">
                                         {{ $item->panel->nama_panel ?? '-' }}</td>
+                                    <td class="px-4 py-3 text-slate-700">{{ $item->jenisMto->nama_jenis_mto ?? '-' }}</td>
+                                    <td class="whitespace-nowrap px-4 py-3 text-right font-semibold text-slate-900">
+                                        {{ $fmt($item->qty) }}</td>
                                     <td class="px-4 py-3 text-slate-500">{{ $item->remark ?? '-' }}</td>
+                                    <td class="whitespace-nowrap px-4 py-3">
+                                        <span
+                                            class="block font-medium text-slate-800">{{ $mr->tanggal_request->format('d M Y') }}</span>
+                                        <span
+                                            class="block text-xs text-slate-400">{{ $mr->tanggal_request->format('H:i') }}</span>
+                                    </td>
                                     <td class="whitespace-nowrap px-4 py-3 text-slate-600">
                                         {{ $mr->creator->username ?? '-' }}</td>
                                     @if ($showAksi)
@@ -353,6 +364,7 @@
                                                     <th class="px-2 py-1.5">Material</th>
                                                     <th class="px-2 py-1.5 text-right">Qty</th>
                                                     <th class="px-2 py-1.5">Panel</th>
+                                                    <th class="px-2 py-1.5">Jenis MTO</th>
                                                     <th class="px-2 py-1.5">Remark</th>
                                                 </tr>
                                             </thead>
@@ -371,12 +383,14 @@
                                                             {{ $fmt($row['qty']) }}</td>
                                                         <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
                                                             {{ $editPanels[$row['panel_id']] ?? '-' }}</td>
+                                                        <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                                                            {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
                                                         <td class="px-2 py-1.5 text-slate-500">{{ $row['remark'] ?? '-' }}
                                                         </td>
                                                     </tr>
                                                 @empty
                                                     <tr>
-                                                        <td colspan="4" class="px-2 py-3 text-center text-slate-400">
+                                                        <td colspan="5" class="px-2 py-3 text-center text-slate-400">
                                                             Tidak ada item</td>
                                                     </tr>
                                                 @endforelse
@@ -412,16 +426,16 @@
                             </form>
                         </div>
                     </div>
-                    @empty
-                        <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
-                    @endforelse
-                </div>
-            </dialog>
+                @empty
+                    <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
+                @endforelse
+            </div>
+        </dialog>
 
-            @if (session('open_approval'))
-                <script>
-                    document.getElementById('approvalModal').showModal();
-                </script>
-            @endif
+        @if (session('open_approval'))
+            <script>
+                document.getElementById('approvalModal').showModal();
+            </script>
         @endif
-    @endsection
+    @endif
+@endsection

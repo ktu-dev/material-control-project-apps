@@ -10,6 +10,7 @@ use App\Models\Panel;
 use App\Models\Project;
 use App\Models\RequestItem;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -18,6 +19,38 @@ class BreakdownController extends Controller
     public const STATUSES = ['BOROS', 'KURANG REQ', 'SESUAI MTO'];
 
     public function index(Request $request): View
+    {
+        return view('breakdown.index', $this->data($request));
+    }
+
+    /* ---------- Print (ikut filter di halaman, tanpa paginasi) ---------- */
+
+    public function print(Request $request, Project $project): View
+    {
+        $request->merge(['project' => $project->id]);
+
+        $d = $this->data($request);
+
+        abort_unless(
+            ($d['project']->id ?? null) === $project->id && $d['revision'] && $d['allMrs']->isNotEmpty(),
+            404,
+            'Hull ini belum punya MTO Breakdown atau Material Request.'
+        );
+
+        $project->load('jenisKapal');
+
+        return view('breakdown.print', array_merge($d, [
+            'project' => $project,
+            'lokasiNama' => Lokasi::find($project->lokasi_id)?->nama_lokasi,
+            'hullStatusLabel' => $d['hullStatuses'][$project->status ?? 'open'] ?? 'Open',
+            'panelNama' => $d['panelId'] ? $d['panels']->firstWhere('id', $d['panelId'])?->nama_panel : null,
+        ]));
+    }
+
+    /**
+     * Data bersama untuk halaman dan print.
+     */
+    private function data(Request $request): array
     {
         $lokasiId = (int) $request->lokasi ?: null;
         $panelId = (int) $request->panel ?: null;
@@ -71,12 +104,13 @@ class BreakdownController extends Controller
         $selectedMr = null;
 
         if ($project && $revision) {
-            // Tab MR: default MR terakhir (akumulasi semua request), sama seperti Summary
             $allMrs = MaterialRequest::where('project_id', $project->id)
                 ->orderBy('tanggal_request')->orderBy('id')->get();
 
-            $selectedMr = $allMrs->firstWhere('id', (int) $request->mr) ?? $allMrs->last();
+            // Default: semua MR. MR tertentu = akumulasi dari MR pertama sampai MR itu.
+            $selectedMr = $request->mr ? $allMrs->firstWhere('id', (int) $request->mr) : null;
 
+            $mrs = $allMrs;
             if ($selectedMr) {
                 $idx = $allMrs->search(fn ($m) => $m->id === $selectedMr->id);
                 $mrs = $allMrs->take($idx + 1)->values();
@@ -89,7 +123,7 @@ class BreakdownController extends Controller
                 ->selectRaw('mto_revision_id, panel_id, material_id, SUM(qty_mto) as total')
                 ->get();
 
-            // Request akumulasi sampai MR terpilih, per [panel][material] dan per MR
+            // Request (semua MR, atau sampai MR terpilih), per [panel][material]
             $items = RequestItem::query()
                 ->whereIn('material_request_id', $mrs->pluck('id'))
                 ->get(['panel_id', 'material_id', 'material_request_id', 'qty']);
@@ -100,12 +134,15 @@ class BreakdownController extends Controller
             }
             $mto = $mtoByRev[$revision->id] ?? [];
 
+            $mrById = $mrs->keyBy('id');
             $req = [];
-            $hist = [];
+            $days = []; // hari-hari request per [panel][material]
             foreach ($items as $i) {
                 $key = (int) $i->panel_id.'-'.$i->material_id;
                 $req[$key] = ($req[$key] ?? 0) + (float) $i->qty;
-                $hist[$key][$i->material_request_id] = ($hist[$key][$i->material_request_id] ?? 0) + (float) $i->qty;
+
+                $tgl = $mrById[$i->material_request_id]->tanggal_request->format('Y-m-d');
+                $days[$key][$tgl] = true;
             }
 
             $materials = Material::get(['id', 'item_code', 'deskripsi'])->keyBy('id');
@@ -140,9 +177,15 @@ class BreakdownController extends Controller
                     'qty_mto' => $m,
                     'qty_req' => $r,
                     'sisa' => round($m - $r, 3),
+                    // Persentase request terhadap MTO; null kalau MTO 0
+                    'persen' => $m > 0 ? round($r / $m * 100, 1) : null,
                     'status' => $this->status($m, $r),
                     'revs' => $revs,
-                    'hist' => array_map(fn ($v) => round($v, 3), $hist[$key] ?? []),
+                    'days' => collect(array_keys($days[$key] ?? []))
+                        ->sort()
+                        ->values()
+                        ->map(fn ($d) => Carbon::parse($d))
+                        ->all(),
                 ]);
             }
         }
@@ -164,12 +207,12 @@ class BreakdownController extends Controller
 
         $statuses = self::STATUSES;
 
-        return view('breakdown.index', compact(
+        return compact(
             'lokasis', 'lokasiId', 'projects', 'project', 'revision', 'revisions',
             'panels', 'panelId', 'status', 'statuses', 'q',
             'list', 'counts', 'hullStatus', 'hullStatuses',
             'allMrs', 'mrs', 'selectedMr'
-        ));
+        );
     }
 
     private function status(float $mto, float $req): string

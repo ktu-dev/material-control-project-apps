@@ -18,6 +18,14 @@
         $oldItems = old('items_json') ? json_decode(old('items_json'), true) : null;
         $startItems = $oldItems ?? $items; // $items: [{material_id, panel_id, jenis_mto_id, qty_mto}]
         $locked = $pending && !$isSuper;
+        $jenisList = $jenisMtos->map(fn($j) => ['id' => (string) $j->id, 'nama' => $j->nama_jenis_mto])->values();
+
+        // Kelas kolom per baris:
+        // Actual    : Material, Jenis, Qty
+        // Breakdown : Material, Panel, Qty Plan, Qty (tanpa Jenis)
+        $colMaterial = $isActual ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-4';
+        $colJenis = 'col-span-8 md:col-span-3'; // hanya Actual
+        $colQty = $isActual ? 'col-span-3 md:col-span-2' : 'col-span-6 md:col-span-2';
     @endphp
 
     <div class="mb-5">
@@ -55,6 +63,7 @@
     <form x-data="mtoEdit({
         old: @js($startItems),
         materials: @js($materialList),
+        jenisList: @js($jenisList),
         actual: @js($isActual ? null : $actual),
         isActual: @js($isActual),
         blokir: @js((bool) ($blokirMelebihi ?? false)),
@@ -88,9 +97,9 @@
 
         {{-- Over Actual (Breakdown) --}}
         <div x-show="overTotal > 0" x-cloak class="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700">
-            <p class="font-semibold" x-text="overTotal + ' material total Breakdown-nya melebihi MTO Actual:'"></p>
+            <p class="font-semibold" x-text="overTotal + ' material melebihi Qty Plan:'"></p>
             <template x-for="o in overList" :key="o.code">
-                <p x-text="o.code + ': Breakdown ' + o.total + ' > Actual ' + o.actual"></p>
+                <p x-text="o.code + ' melebihi Qty Plan: plan ' + o.actual + ', breakdown ' + o.total"></p>
             </template>
         </div>
 
@@ -99,9 +108,7 @@
                 <template x-for="(row, idx) in rows" :key="row.uid">
                     <div class="grid grid-cols-12 items-end gap-x-2 gap-y-2 px-3 py-3 md:items-center"
                         :data-row="row.uid">
-                        <div class="relative min-w-0"
-                            :class="isActual ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-4'"
-                            @click.outside="row.open = false">
+                        <div class="relative min-w-0 {{ $colMaterial }}" @click.outside="row.open = false">
                             <label
                                 class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Material</label>
                             <div class="relative">
@@ -117,7 +124,7 @@
                                     :class="isOver(row) ? 'border-red-500 bg-red-50' : ((row.err && !row.material_id) ?
                                         'border-red-400' : (row.mat_label && !row.material_id && !row.open) ?
                                         'border-amber-400' : 'border-slate-300')"
-                                    class="block w-full min-w-0 rounded-lg border bg-white py-2 pl-2.5 pr-8 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                                    class="block w-full min-w-0 rounded-lg border bg-white py-2 pl-2.5 pr-8 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20 disabled:bg-slate-100 disabled:text-slate-400">
                                 <i x-show="row.material_id" x-cloak
                                     class="bi bi-check-circle-fill pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-emerald-600"></i>
                                 <i x-show="!row.material_id" x-cloak
@@ -146,12 +153,25 @@
                                     </div>
                                 </div>
                             </div>
-                            <p x-show="isOver(row)" x-cloak class="mt-1 text-xs font-medium text-red-600"
-                                x-text="'Total ' + totals[row.material_id] + ' / Actual ' + (actual[row.material_id] || 0)">
-                            </p>
                         </div>
 
-                        @unless ($isActual)
+                        @if ($isActual)
+                            {{-- Jenis MTO (hanya Actual) --}}
+                            <div class="{{ $colJenis }}">
+                                <label
+                                    class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
+                                <select x-model="row.jenis_mto_id" @change="row.err = false" aria-label="Jenis MTO"
+                                    :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
+                                    class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                                    <option value="">Pilih jenis</option>
+                                    <template x-for="j in jenisList" :key="j.id">
+                                        <option :value="j.id" x-text="j.nama" :selected="row.jenis_mto_id === j.id">
+                                        </option>
+                                    </template>
+                                </select>
+                            </div>
+                        @else
+                            {{-- Panel (hanya Breakdown) --}}
                             <div class="col-span-12 md:col-span-3">
                                 <label
                                     class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Panel</label>
@@ -160,26 +180,27 @@
                                     class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
                                     <option value="">Pilih panel</option>
                                     @foreach ($panels as $p)
-                                        <option value="{{ $p->id }}">{{ $p->nama_panel }}</option>
+                                        <option value="{{ $p->id }}"
+                                            :disabled="panelDipakai(row, '{{ $p->id }}')">{{ $p->nama_panel }}
+                                        </option>
                                     @endforeach
                                 </select>
                             </div>
-                        @endunless
 
-                        <div class="col-span-7" :class="isActual ? 'md:col-span-3' : 'md:col-span-2'">
-                            <label
-                                class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
-                            <select x-model="row.jenis_mto_id"
-                                :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
-                                class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
-                                <option value="">Pilih jenis</option>
-                                @foreach ($jenisMtos as $j)
-                                    <option value="{{ $j->id }}">{{ $j->nama_jenis_mto }}</option>
-                                @endforeach
-                            </select>
-                        </div>
+                            {{-- Qty plan: sisa Actual total material ini (semua jenis, semua panel) --}}
+                            <div class="col-span-5 md:col-span-2">
+                                <label
+                                    class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Qty
+                                    Plan</label>
+                                <div class="flex h-[38px] items-center justify-end rounded-lg border px-2.5 text-sm font-semibold"
+                                    :class="isOver(row) ? 'border-red-300 bg-red-50 text-red-600' :
+                                        'border-slate-200 bg-slate-50 text-slate-600'"
+                                    :title="row.material_id ? 'Actual ' + actualOf(row) : ''"
+                                    x-text="row.material_id ? sisaOf(row) : '-'"></div>
+                            </div>
+                        @endif
 
-                        <div class="md:col-span-2" :class="'col-span-4'">
+                        <div class="{{ $colQty }}">
                             <label
                                 class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Qty</label>
                             <input type="number" step="1" min="0" inputmode="numeric"
@@ -225,6 +246,7 @@
         function mtoEdit({
             old,
             materials,
+            jenisList,
             actual,
             isActual,
             blokir
@@ -240,7 +262,45 @@
                 idByLabel[m.label] = m.id;
                 idByCode[m.code] = m.id;
             });
-            const pool = isActual ? materials : materials.filter(m => actual && actual[m.id] !== undefined);
+
+            // Actual: kunci total = "jenis|material". Breakdown: kunci total = material (jenis tidak dipakai)
+            const kunci = r => isActual ? r.jenis_mto_id + '|' + r.material_id : String(r.material_id);
+
+            // Breakdown: total Actual per material, semua jenis dijumlahkan
+            const actualMat = {};
+            if (!isActual && actual) {
+                for (const j in actual) {
+                    for (const m in actual[j]) {
+                        actualMat[m] = (actualMat[m] || 0) + Number(actual[j][m]);
+                    }
+                }
+            }
+
+            // Pool material: Actual = semua material, Breakdown = material yang ada di Actual aktif (jenis apa pun)
+            let poolCache = null;
+            const poolAll = () => {
+                if (isActual) return materials;
+                if (!actual) return [];
+                return poolCache ??= materials.filter(m => actualMat[m.id] !== undefined);
+            };
+
+            // Data Breakdown lama masih punya jenis; baris dengan material + panel sama dijumlahkan
+            const mergeLama = list => {
+                if (isActual) return list;
+                const m = new Map();
+                list.forEach(i => {
+                    const k = String(i.material_id) + '-' + String(i.panel_id ?? '');
+                    if (m.has(k)) {
+                        m.get(k).qty_mto = Number(m.get(k).qty_mto || 0) + Number(i.qty_mto || 0);
+                    } else {
+                        m.set(k, {
+                            ...i,
+                            jenis_mto_id: ''
+                        });
+                    }
+                });
+                return [...m.values()];
+            };
 
             const newRow = (o = {}) => {
                 const id = String(o.material_id ?? '');
@@ -249,7 +309,7 @@
                     material_id: id,
                     mat_label: id && byId[id] ? byId[id].label : '',
                     panel_id: String(o.panel_id ?? ''),
-                    jenis_mto_id: String(o.jenis_mto_id ?? ''),
+                    jenis_mto_id: isActual ? String(o.jenis_mto_id ?? '') : '',
                     qty_mto: (o.qty_mto === undefined || o.qty_mto === null || o.qty_mto === '') ? '' : Math.round(
                         Number(o.qty_mto)),
                     err: false,
@@ -263,7 +323,8 @@
             return {
                 isActual,
                 actual,
-                rows: (old && old.length ? old : [{}]).map(newRow),
+                jenisList,
+                rows: mergeLama(old && old.length ? old : [{}]).map(newRow),
                 formError: '',
                 totals: {},
                 overList: [],
@@ -273,35 +334,53 @@
                     this.$watch('rows', () => this.hitung());
                     this.hitung();
                 },
+                // Total Actual material ini (Breakdown: semua jenis dijumlahkan)
+                actualOf(r) {
+                    return isActual ? 0 : (actualMat[r.material_id] || 0);
+                },
+                // Qty plan = sisa total Actual material ini setelah dikurangi total semua baris (semua panel)
+                sisaOf(r) {
+                    return this.actualOf(r) - (this.totals[kunci(r)] || 0);
+                },
+                // Breakdown: panel sudah dipakai material yang sama di baris lain (item + panel harus unik)
+                panelDipakai(row, pid) {
+                    return !isActual && !!row.material_id && this.rows.some(r => r !== row && r.material_id === row
+                        .material_id && r.panel_id === pid);
+                },
+                cekPanel(row) {
+                    if (row.panel_id && this.panelDipakai(row, row.panel_id)) row.panel_id = '';
+                },
                 isQtyOk(q) {
                     return q !== '' && q !== null && Number.isInteger(q) && q >= 0;
                 },
+                // Jenis (Actual) dan panel (Breakdown) terisi otomatis dari baris sebelumnya, jadi tidak dihitung untuk menilai baris kosong
                 isBlank(r) {
-                    return !r.material_id && !r.mat_label && !r.panel_id && !r.jenis_mto_id && (r.qty_mto === '' || r
-                        .qty_mto === null);
+                    return !r.material_id && !r.mat_label && (r.qty_mto === '' || r.qty_mto === null);
                 },
                 isComplete(r) {
-                    return r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto) && (isActual || r.panel_id);
+                    return r.material_id && this.isQtyOk(r.qty_mto) && (isActual ? r.jenis_mto_id : r.panel_id);
                 },
                 filledRows() {
                     return this.rows.filter(r => !this.isBlank(r));
                 },
                 dipakai(id, row) {
-                    return !!row.jenis_mto_id && this.rows.some(r => r !== row && r.material_id === id && r.jenis_mto_id ===
-                        row.jenis_mto_id);
+                    return this.rows.some(r => r !== row && r.material_id === id && r.jenis_mto_id === row
+                        .jenis_mto_id);
                 },
 
                 hitung() {
                     const t = {};
                     for (const r of this.rows) {
-                        if (r.material_id && this.isQtyOk(r.qty_mto)) t[r.material_id] = (t[r.material_id] || 0) + r
-                            .qty_mto;
+                        if (r.material_id && this.isQtyOk(r.qty_mto) && (!isActual || r.jenis_mto_id)) {
+                            const k = kunci(r);
+                            t[k] = (t[k] || 0) + r.qty_mto;
+                        }
                     }
                     const over = [];
                     let total = 0;
                     if (!isActual && actual) {
                         for (const id in t) {
-                            const a = actual[id] || 0;
+                            const a = actualMat[id] || 0;
                             if (t[id] > a) {
                                 total++;
                                 if (over.length < 10) over.push({
@@ -318,13 +397,13 @@
                 },
                 isOver(r) {
                     if (isActual || !actual || !r.material_id) return false;
-                    return (this.totals[r.material_id] || 0) > (actual[r.material_id] || 0);
+                    return (this.totals[kunci(r)] || 0) > this.actualOf(r);
                 },
 
-                cari(q) {
+                cari(q, row) {
                     const kata = q.toLowerCase().split(/\s+/).filter(Boolean),
                         hasil = [];
-                    for (const m of pool) {
+                    for (const m of poolAll()) {
                         if (kata.every(k => m.hay.includes(k))) {
                             hasil.push(m);
                             if (hasil.length >= 30) break;
@@ -350,7 +429,7 @@
                     this.rows.forEach(r => {
                         if (r !== row) r.open = false;
                     });
-                    row.list = this.cari(row.material_id ? '' : row.mat_label);
+                    row.list = this.cari(row.material_id ? '' : row.mat_label, row);
                     row.hi = 0;
                     this.posisi(row, el);
                     row.open = true;
@@ -358,8 +437,9 @@
                 setMaterial(row, teks, el) {
                     row.mat_label = teks;
                     const id = idByLabel[teks] ?? idByCode[teks.trim()] ?? '';
-                    row.material_id = (id && pool.some(m => m.id === id)) ? id : '';
-                    row.list = this.cari(teks);
+                    row.material_id = (id && poolAll().some(m => m.id === id)) ? id : '';
+                    this.cekPanel(row);
+                    row.list = this.cari(teks, row);
                     row.hi = 0;
                     this.posisi(row, el);
                     row.open = true;
@@ -370,6 +450,8 @@
                     row.mat_label = m.label;
                     row.err = false;
                     row.open = false;
+                    this.cekPanel(row);
+                    this.hitung();
                 },
                 geser(row, arah, e) {
                     if (!row.open) {
@@ -400,7 +482,7 @@
                 addRow() {
                     const last = this.rows[this.rows.length - 1];
                     const row = newRow({
-                        jenis_mto_id: last?.jenis_mto_id ?? '',
+                        jenis_mto_id: isActual ? (last?.jenis_mto_id ?? '') : '',
                         panel_id: last?.panel_id ?? ''
                     });
                     this.rows.push(row);
@@ -432,12 +514,15 @@
                     if (bad.length) {
                         e.preventDefault();
                         bad.forEach(r => r.err = true);
-                        this.formError = 'Ada baris yang belum lengkap atau qty bukan bilangan bulat.';
+                        this.formError = isActual ?
+                            'Ada baris yang belum lengkap (jenis, material, qty) atau qty bukan bilangan bulat.' :
+                            'Ada baris yang belum lengkap (material, panel, qty) atau qty bukan bilangan bulat.';
                         return;
                     }
                     const seen = new Set();
                     for (const r of filled) {
-                        const key = isActual ? r.material_id + '-' + r.jenis_mto_id : r.material_id + '-' + r.panel_id;
+                        const key = isActual ? r.jenis_mto_id + '-' + r.material_id : r.material_id + '-' + r
+                            .panel_id;
                         if (seen.has(key)) {
                             e.preventDefault();
                             r.err = true;
@@ -450,7 +535,7 @@
                     }
                     if (blokir && this.overTotal > 0) {
                         e.preventDefault();
-                        this.formError = 'Total Breakdown melebihi MTO Actual. Perbaiki baris yang merah.';
+                        this.formError = 'Ada material yang melebihi Qty Plan. Perbaiki baris yang merah.';
                         return;
                     }
                     this.$refs.itemsJson.value = JSON.stringify(filled.map(r => isActual ? {
@@ -458,7 +543,6 @@
                         material_id: r.material_id,
                         qty_mto: r.qty_mto
                     } : {
-                        jenis_mto_id: r.jenis_mto_id,
                         material_id: r.material_id,
                         panel_id: r.panel_id,
                         qty_mto: r.qty_mto

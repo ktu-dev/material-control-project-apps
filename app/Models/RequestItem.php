@@ -11,8 +11,8 @@ class RequestItem extends Model
     protected $fillable = [
         'material_request_id',
         'panel_id',
+        'jenis_mto_id',
         'material_id',
-        'location',
         'qty',
         'remark',
     ];
@@ -25,6 +25,11 @@ class RequestItem extends Model
     public function panel(): BelongsTo
     {
         return $this->belongsTo(Panel::class);
+    }
+
+    public function jenisMto(): BelongsTo
+    {
+        return $this->belongsTo(JenisMto::class, 'jenis_mto_id');
     }
 
     public function material(): BelongsTo

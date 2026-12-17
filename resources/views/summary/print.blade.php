@@ -1,5 +1,7 @@
 @php
     $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ''), '0'), '.');
+    // Label remark: "MR 17 DEC" (tanpa jam)
+    $label = fn($tanggal) => 'MR ' . strtoupper($tanggal->format('d M'));
     // Warna status (sama dengan halaman Summary): boros merah, kurang req kuning
     $statStyle = [
         'BOROS' => 'background:#dc2626;color:#fff;',
@@ -197,18 +199,26 @@
         table.items th,
         table.items td {
             border: 1px solid #000;
-            padding: 0.8mm 2mm;
+            padding: 0.8mm 1.2mm;
             line-height: 1.15;
+            font-size: 9.5pt;
         }
 
         table.items th {
             font-weight: bold;
             text-align: center;
             background: #fff;
+            font-size: 9pt;
         }
 
         table.items td {
             height: 5.5mm;
+            word-wrap: break-word;
+        }
+
+        table.items td.remark {
+            font-size: 8pt;
+            line-height: 1.2;
         }
 
         table.items thead {
@@ -316,24 +326,25 @@
                             <td class="v">: {{ $lokasiNama ?? '-' }}</td>
                             <td class="gap"></td>
                             <td>MR</td>
-                            <td class="v">: s/d
-                                {{ $selectedMr ? strtoupper($selectedMr->tanggal_request->format('d M Y H:i')) : '-' }}
+                            <td class="v">:
+                                {{ $selectedMr ? 's/d ' . strtoupper($selectedMr->tanggal_request->format('d M Y H:i')) : 'Semua MR' }}
                             </td>
                         </tr>
                     </table>
 
                     <table class="items">
                         <colgroup>
-                            <col style="width:6%">
-                            <col style="width:10%">
+                            <col style="width:5%">
+                            <col style="width:9%">
                             <col>
                             @foreach ($revisions as $rv)
-                                <col style="width:6.5%">
+                                <col style="width:5.5%">
                             @endforeach
+                            <col style="width:7%">
                             <col style="width:8%">
-                            <col style="width:9%">
-                            <col style="width:8%">
-                            <col style="width:13%">
+                            <col style="width:7%">
+                            <col style="width:11%">
+                            <col style="width:14%">
                         </colgroup>
                         <thead>
                             <tr>
@@ -352,10 +363,12 @@
                                 <th>ACC. REQ</th>
                                 <th>SISA</th>
                                 <th>STATUS</th>
+                                <th>REMARK</th>
                             </tr>
                         </thead>
                         <tbody>
                             @forelse ($list as $r)
+                                @php $hist = $remarks[$r->material_id] ?? collect(); @endphp
                                 <tr>
                                     <td align="center">{{ $loop->iteration }}</td>
                                     <td align="center">{{ $r->item_code }}</td>
@@ -369,12 +382,21 @@
                                     <td align="center" style="{{ $r->sisa < 0 ? 'font-weight:bold;' : '' }}">
                                         {{ $fmt($r->sisa) }}</td>
                                     <td align="center"
-                                        style="font-size:9pt;font-weight:bold;{{ $statStyle[$r->status] ?? '' }}">
+                                        style="font-size:8.5pt;font-weight:bold;{{ $statStyle[$r->status] ?? '' }}">
                                         {{ $r->status }}</td>
+                                    <td class="remark">
+                                        @forelse ($hist as $h)
+                                            {{ $label($h['tanggal']) }}@if (!$loop->last)
+                                                <br>
+                                            @endif
+                                        @empty
+                                            -
+                                        @endforelse
+                                    </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="{{ 7 + $revisions->count() }}" align="center">Tidak ada data.</td>
+                                    <td colspan="{{ 8 + $revisions->count() }}" align="center">Tidak ada data.</td>
                                 </tr>
                             @endforelse
                         </tbody>

@@ -1,4 +1,10 @@
 {{-- HP: tabel item berubah jadi kartu per item (tanpa geser samping). Web tetap tabel. --}}
+@php
+    $jenisList = $jenisList ?? collect();
+    // [material_id => [jenis_mto_id, ...]] dari MTO Actual aktif hull ini
+    $jenisMap = $jenisMap ?? [];
+@endphp
+
 <style>
     .rq-item-word {
         display: none;
@@ -69,13 +75,14 @@
 
 <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
     <div class="overflow-x-auto">
-        <table class="rq-table w-full min-w-[760px] divide-y divide-slate-200 text-sm">
+        <table class="rq-table w-full min-w-[900px] divide-y divide-slate-200 text-sm">
             <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
                     <th class="w-10 px-3 py-2.5">#</th>
                     <th class="px-3 py-2.5">Material</th>
-                    <th class="w-28 px-3 py-2.5">Qty</th>
-                    <th class="w-56 px-3 py-2.5">Lokasi / Panel</th>
+                    <th class="w-44 px-3 py-2.5">Lokasi / Panel</th>
+                    <th class="w-40 px-3 py-2.5">Jenis MTO</th>
+                    <th class="w-28 px-3 py-2.5">Qty Request</th>
                     <th class="w-48 px-3 py-2.5">Remark</th>
                     <th class="w-12 px-3 py-2.5"></th>
                 </tr>
@@ -88,7 +95,8 @@
                         </td>
 
                         <td class="px-3 py-2" data-label="Material">
-                            <select name="items[{{ $i }}][material_id]" class="{{ $field }}">
+                            <select name="items[{{ $i }}][material_id]" data-material
+                                class="{{ $field }}">
                                 <option value="">Pilih material</option>
                                 @foreach ($materials as $m)
                                     <option value="{{ $m->id }}" @selected((string) ($row['material_id'] ?? '') === (string) $m->id)>
@@ -96,12 +104,6 @@
                                     </option>
                                 @endforeach
                             </select>
-                        </td>
-
-                        <td class="px-3 py-2" data-label="Qty">
-                            <input type="number" step="1" min="1" inputmode="numeric"
-                                name="items[{{ $i }}][qty]" value="{{ $row['qty'] ?? '' }}" placeholder="0"
-                                class="{{ $field }}">
                         </td>
 
                         <td class="px-3 py-2" data-label="Lokasi / Panel">
@@ -113,6 +115,24 @@
                                     </option>
                                 @endforeach
                             </select>
+                        </td>
+
+                        <td class="px-3 py-2" data-label="Jenis MTO">
+                            <select name="items[{{ $i }}][jenis_mto_id]" data-jenis
+                                class="{{ $field }}">
+                                <option value="">Pilih jenis</option>
+                                @foreach ($jenisList as $j)
+                                    <option value="{{ $j->id }}" @selected((string) ($row['jenis_mto_id'] ?? '') === (string) $j->id)>
+                                        {{ $j->nama_jenis_mto }}
+                                    </option>
+                                @endforeach
+                            </select>
+                        </td>
+
+                        <td class="px-3 py-2" data-label="Qty Request">
+                            <input type="number" step="1" min="1" inputmode="numeric"
+                                name="items[{{ $i }}][qty]" value="{{ $row['qty'] ?? '' }}" placeholder="0"
+                                class="{{ $field }}">
                         </td>
 
                         <td class="px-3 py-2" data-label="Remark">
@@ -142,3 +162,39 @@
         </button>
     </div>
 </div>
+
+{{-- Pilihan Jenis MTO menyempit sesuai material yang dipilih (menurut MTO hull ini) --}}
+<script>
+    (function() {
+        const map = @json((object) $jenisMap); // {material_id: [jenis_id, ...]}
+
+        const filter = (tr, materialChanged) => {
+            const mat = tr.querySelector('select[data-material]').value;
+            const sel = tr.querySelector('select[data-jenis]');
+            const allowed = (map[mat] || []).map(String);
+
+            Array.from(sel.options).forEach(opt => {
+                if (opt.value === '') return;
+                const ok = allowed.includes(opt.value);
+                opt.disabled = !ok;
+                opt.hidden = !ok;
+            });
+
+            if (sel.value !== '' && !allowed.includes(sel.value)) {
+                sel.value = '';
+            }
+
+            // Jenis cuma satu: langsung dipilihkan
+            if (materialChanged && sel.value === '' && allowed.length === 1) {
+                sel.value = allowed[0];
+            }
+        };
+
+        document.querySelectorAll('tr').forEach(tr => {
+            const m = tr.querySelector('select[data-material]');
+            if (!m || !tr.querySelector('select[data-jenis]')) return;
+            filter(tr, false);
+            m.addEventListener('change', () => filter(tr, true));
+        });
+    })();
+</script>

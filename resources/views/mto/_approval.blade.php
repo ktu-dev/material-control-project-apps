@@ -32,7 +32,6 @@
                         ['title' => 'Sebelum', 'rows' => $edit->old_items ?? [], 'tone' => 'text-slate-500'],
                         ['title' => 'Sesudah', 'rows' => $edit->items ?? [], 'tone' => 'text-blue-700'],
                     ];
-                    $cols = $isBreakdown ? 5 : 2;
                 @endphp
 
                 <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -62,10 +61,13 @@
                                         <thead class="sticky top-0 bg-slate-50 text-left font-semibold text-slate-500">
                                             <tr>
                                                 <th class="px-2 py-1.5">Material</th>
+                                                {{-- Breakdown tidak lagi memakai Jenis MTO --}}
+                                                @unless ($isBreakdown)
+                                                    <th class="px-2 py-1.5">Jenis</th>
+                                                @endunless
                                                 @if ($isBreakdown)
                                                     <th class="px-2 py-1.5">Panel</th>
                                                 @endif
-                                                <th class="px-2 py-1.5">Jenis</th>
                                                 <th class="px-2 py-1.5 text-right">Qty</th>
                                             </tr>
                                         </thead>
@@ -79,20 +81,22 @@
                                                         <span
                                                             class="block text-slate-500">{{ $m->deskripsi ?? '' }}</span>
                                                     </td>
+                                                    @unless ($isBreakdown)
+                                                        <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                                                            {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
+                                                    @endunless
                                                     @if ($isBreakdown)
                                                         <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
                                                             {{ $editPanels[$row['panel_id'] ?? 0] ?? '-' }}</td>
                                                     @endif
-                                                    <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
-                                                        {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
                                                     <td
                                                         class="whitespace-nowrap px-2 py-1.5 text-right font-semibold text-slate-900">
                                                         {{ $fmtA($row['qty_mto']) }}</td>
                                                 </tr>
                                             @empty
                                                 <tr>
-                                                    <td colspan="{{ $isBreakdown ? 4 : 3 }}"
-                                                        class="px-2 py-3 text-center text-slate-400">Tidak ada item</td>
+                                                    <td colspan="3" class="px-2 py-3 text-center text-slate-400">
+                                                        Tidak ada item</td>
                                                 </tr>
                                             @endforelse
                                         </tbody>
@@ -125,15 +129,15 @@
                         </form>
                     </div>
                 </div>
-                @empty
-                    <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
-                @endforelse
-            </div>
-        </dialog>
+            @empty
+                <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
+            @endforelse
+        </div>
+    </dialog>
 
-        @if (session('open_approval'))
-            <script>
-                document.getElementById('approvalModal').showModal();
-            </script>
-        @endif
+    @if (session('open_approval'))
+        <script>
+            document.getElementById('approvalModal').showModal();
+        </script>
     @endif
+@endif
