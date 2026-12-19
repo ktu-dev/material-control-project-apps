@@ -66,6 +66,7 @@ Route::middleware('auth')->group(function () {
     // Master data + MTO: project (superadmin otomatis lolos)
     Route::middleware('role:project')->group(function () {
         Route::resource('projects', ProjectController::class)->only(['index', 'store', 'update', 'destroy']);
+        Route::post('/materials/bulk', [MaterialController::class, 'storeBulk']);
         Route::resource('materials', MaterialController::class)->except(['show', 'create', 'edit']);
         Route::resource('panels', PanelController::class)->except(['show', 'create', 'edit']);
         Route::resource('jenis-kapal', JenisKapalController::class)
@@ -90,7 +91,5 @@ Route::middleware('auth')->group(function () {
         Route::get('/mto/revisions/{revision}/edit', [MtoController::class, 'edit']);
         Route::post('/mto/revisions/{revision}/edit', [MtoController::class, 'update']);
 
-        Route::get('/mto/revisions/{revision}/edit', [MtoController::class, 'edit']);
-        Route::post('/mto/revisions/{revision}/edit', [MtoController::class, 'update']);
     });
 });

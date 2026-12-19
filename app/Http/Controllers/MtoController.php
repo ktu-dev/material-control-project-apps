@@ -434,14 +434,25 @@ class MtoController extends Controller
         ];
     }
 
-    // Filter halaman: lokasi dulu, lalu hull. Hull tidak dipilih otomatis.
+    // Filter halaman: lokasi dan hull. Belum dipilih -> hull terbaru (id terbesar).
     private function pilihanHalaman(Request $request): array
     {
         $lokasiId = (int) $request->lokasi ?: null;
+        $projectId = (int) $request->project ?: null;
 
         // Link yang hanya membawa hull (mis. dari redirect setelah simpan): lokasi diambil dari hull itu
-        if (! $lokasiId && $request->project) {
-            $lokasiId = (int) Project::whereKey((int) $request->project)->value('lokasi_id') ?: null;
+        if (! $lokasiId && $projectId) {
+            $lokasiId = (int) Project::whereKey($projectId)->value('lokasi_id') ?: null;
+        }
+
+        // Buka pertama kali (tanpa lokasi dan hull): pakai hull terbaru beserta lokasinya
+        if (! $lokasiId && ! $projectId) {
+            $terbaru = Project::orderByDesc('id')->first(['id', 'lokasi_id']);
+
+            if ($terbaru) {
+                $projectId = $terbaru->id;
+                $lokasiId = (int) $terbaru->lokasi_id ?: null;
+            }
         }
 
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
@@ -450,7 +461,10 @@ class MtoController extends Controller
             ? Project::where('lokasi_id', $lokasiId)->orderBy('hull_no')->get()
             : collect();
 
-        $project = $projects->firstWhere('id', (int) $request->project);
+        // Ganti lokasi (hull dikosongkan oleh filter) -> hull terbaru di lokasi itu
+        $project = $projectId
+            ? $projects->firstWhere('id', $projectId)
+            : $projects->sortByDesc('id')->first();
 
         return [$lokasiId, $lokasis, $projects, $project];
     }

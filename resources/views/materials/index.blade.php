@@ -6,14 +6,16 @@
     <div x-data="{
         open: {{ $errors->any() ? 'true' : 'false' }},
         mode: @js(old('_mode', 'create')),
-        action: @js(old('_action', url('/materials'))),
+        action: @js(old('_action', url('/materials/bulk'))),
         code: @js(old('_code', '')),
         deskripsi: @js(old('deskripsi', '')),
+        rows: @js(old('items') ? array_values(old('items')) : [['deskripsi' => '']]),
         openCreate() {
             this.mode = 'create';
-            this.action = '{{ url('/materials') }}';
+            this.action = '{{ url('/materials/bulk') }}';
             this.code = '';
             this.deskripsi = '';
+            this.rows = [{ deskripsi: '' }];
             this.open = true;
         },
         openEdit(id, code, deskripsi) {
@@ -22,8 +24,22 @@
             this.code = code;
             this.deskripsi = deskripsi;
             this.open = true;
+        },
+        addRow() {
+            if (this.rows.length >= 100) return;
+            this.rows.push({ deskripsi: '' });
+            this.$nextTick(() => {
+                const inputs = this.$refs.rowsBox.querySelectorAll('input');
+                inputs[inputs.length - 1]?.focus();
+            });
+        },
+        removeRow(i) {
+            if (this.rows.length > 1) this.rows.splice(i, 1);
         }
-    }" x-init="$watch('open', v => v && $nextTick(() => $refs.deskripsi.focus()))" @keydown.escape.window="open = false">
+    }" x-init="$watch('open', v => v && $nextTick(() => {
+        const el = mode === 'edit' ? $refs.deskripsi : $refs.rowsBox?.querySelector('input');
+        el && el.focus();
+    }))" @keydown.escape.window="open = false">
 
         {{-- Header halaman --}}
         <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -160,15 +176,53 @@
                         request.</p>
                 </div>
 
-                <div>
+                {{-- EDIT: satu deskripsi --}}
+                <div x-show="mode === 'edit'">
                     <label for="deskripsi" class="mb-1 block text-sm font-medium text-slate-700">Deskripsi</label>
-                    <input id="deskripsi" name="deskripsi" type="text" required x-ref="deskripsi" x-model="deskripsi"
+                    <input id="deskripsi" name="deskripsi" type="text" x-ref="deskripsi" x-model="deskripsi"
+                        :disabled="mode === 'create'" :required="mode === 'edit'"
                         placeholder="Contoh: Plate 8 mm x 2438,4 x 9144 mm (M2S)"
                         class="block w-full rounded-lg border bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 {{ $errors->has('deskripsi') ? 'border-red-400 focus:ring-red-200' : 'border-slate-300 focus:border-brand-600 focus:ring-brand-600/20' }}">
                     @error('deskripsi')
                         <p class="mt-1.5 text-sm text-red-600">{{ $message }}</p>
                     @enderror
                 </div>
+
+                {{-- TAMBAH: banyak baris --}}
+                <template x-if="mode === 'create'">
+                    <div class="space-y-3">
+                        <label class="block text-sm font-medium text-slate-700">Deskripsi</label>
+
+                        <div x-ref="rowsBox" class="max-h-[45vh] space-y-2 overflow-y-auto pr-1">
+                            <template x-for="(row, i) in rows" :key="i">
+                                <div class="flex items-start gap-2">
+                                    <input type="text" :name="`items[${i}][deskripsi]`" x-model="row.deskripsi"
+                                        required @keydown.enter.prevent="addRow()"
+                                        placeholder="Contoh: Plate 8 mm x 2438,4 x 9144 mm (M2S)"
+                                        class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                                    <button type="button" @click="removeRow(i)" x-show="rows.length > 1"
+                                        class="grid size-10 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                        aria-label="Hapus baris">
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </div>
+                            </template>
+                        </div>
+
+                        <button type="button" @click="addRow()"
+                            class="text-sm font-medium text-brand-700 hover:underline">
+                            <i class="bi bi-plus-lg"></i> Tambah baris
+                        </button>
+
+                        @if ($errors->any() && old('_mode') === 'create')
+                            <ul class="list-inside list-disc text-sm text-red-600">
+                                @foreach ($errors->all() as $e)
+                                    <li>{{ $e }}</li>
+                                @endforeach
+                            </ul>
+                        @endif
+                    </div>
+                </template>
 
                 <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
                     <button type="button" @click="open = false"
