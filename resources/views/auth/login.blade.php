@@ -32,7 +32,7 @@
 
                 <div class="mt-8 hidden md:block">
                     <div class="mb-5 h-1 w-14 rounded-full bg-ktu-red"></div>
-                    <h2 class="text-2xl font-semibold tracking-tight text-white">Material Request Monitoring</h2>
+                    <h2 class="text-2xl font-semibold tracking-tight text-white">Project Monitoring</h2>
                     <p class="mt-3 text-sm leading-relaxed text-slate-300">
                         Pantau MTO, request harian, summary, dan breakdown material per project dalam satu tempat.
                     </p>
@@ -43,7 +43,7 @@
             <div class="flex flex-1 items-center px-6 py-8 sm:px-10">
                 <div class="w-full">
                     <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Masuk</h1>
-                    <p class="mt-1 text-sm text-slate-500">Gunakan akun yang diberikan administrator.</p>
+                    <p class="mt-1 text-sm text-slate-500">Gunakan akun yang diberikan admin IT.</p>
 
                     <form method="POST" action="{{ url('/login') }}" class="mt-7 space-y-5" x-data="{ show: false }">
                         @csrf

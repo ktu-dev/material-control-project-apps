@@ -2,6 +2,8 @@
     $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ''), '0'), '.');
     // Label remark: "MR 17 DEC" (tanpa jam)
     $label = fn($tanggal) => 'MR ' . strtoupper($tanggal->format('d M'));
+    // Judul baris kedua: jenis MTO dari filter, kosong = semua MTO
+    $namaJenis = $jenis ? strtoupper($jenis->nama_jenis_mto) : 'SEMUA MTO';
     // Warna status (sama dengan halaman): boros merah, kurang req kuning
     $statStyle = [
         'BOROS' => 'background:#dc2626;color:#fff;',
@@ -296,7 +298,7 @@
 
                     <div class="title">
                         BREAKDOWN MATERIAL TAKE OFF VS REQUEST<br>
-                        {{ $status ? strtoupper($status) : 'SEMUA STATUS' }}
+                        {{ $namaJenis }}
                     </div>
 
                     <table class="meta">

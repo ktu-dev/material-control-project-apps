@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BeritaAcara;
+use App\Models\JenisMto;
 use App\Models\Lokasi;
 use App\Models\Material;
 use App\Models\MaterialRequest;
@@ -32,9 +34,9 @@ class BreakdownController extends Controller
         $d = $this->data($request);
 
         abort_unless(
-            ($d['project']->id ?? null) === $project->id && $d['revision'] && $d['allMrs']->isNotEmpty(),
+            ($d['project']->id ?? null) === $project->id && $d['revision'],
             404,
-            'Hull ini belum punya MTO Breakdown atau Material Request.'
+            'Hull ini belum punya MTO Breakdown.'
         );
 
         $project->load('jenisKapal');
@@ -44,6 +46,7 @@ class BreakdownController extends Controller
             'lokasiNama' => Lokasi::find($project->lokasi_id)?->nama_lokasi,
             'hullStatusLabel' => $d['hullStatuses'][$project->status ?? 'open'] ?? 'Open',
             'panelNama' => $d['panelId'] ? $d['panels']->firstWhere('id', $d['panelId'])?->nama_panel : null,
+            'jenis' => $d['jenisId'] ? $d['jenisMtos']->firstWhere('id', $d['jenisId']) : null,
         ]));
     }
 
@@ -56,6 +59,13 @@ class BreakdownController extends Controller
         $panelId = (int) $request->panel ?: null;
         $q = trim((string) $request->q);
         $status = in_array($request->status, self::STATUSES, true) ? $request->status : null;
+
+        // Filter jenis MTO: kosong = semua jenis
+        $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
+        $jenisId = (int) $request->jenis ?: null;
+        if ($jenisId && ! $jenisMtos->contains('id', $jenisId)) {
+            $jenisId = null;
+        }
 
         // Status hull (open/ongoing/closed) dipakai bersama dengan Summary
         $hullStatuses = SummaryController::STATUSES;
@@ -102,6 +112,7 @@ class BreakdownController extends Controller
         $allMrs = collect();
         $mrs = collect();
         $selectedMr = null;
+        $baMap = [];
 
         if ($project && $revision) {
             $allMrs = MaterialRequest::where('project_id', $project->id)
@@ -116,16 +127,19 @@ class BreakdownController extends Controller
                 $mrs = $allMrs->take($idx + 1)->values();
             }
 
-            // MTO per revisi, per [panel][material]
+            // MTO per revisi, per [panel][material] (kalau jenis dipilih, hanya jenis itu)
             $mtoRows = DB::table('mto_items')
                 ->whereIn('mto_revision_id', $revisions->pluck('id'))
+                ->when($jenisId, fn ($qq) => $qq->where('jenis_mto_id', $jenisId))
                 ->groupBy('mto_revision_id', 'panel_id', 'material_id')
                 ->selectRaw('mto_revision_id, panel_id, material_id, SUM(qty_mto) as total')
                 ->get();
 
             // Request (semua MR, atau sampai MR terpilih), per [panel][material]
+            // Kalau jenis dipilih, hanya request dengan jenis itu
             $items = RequestItem::query()
                 ->whereIn('material_request_id', $mrs->pluck('id'))
+                ->when($jenisId, fn ($qq) => $qq->where('jenis_mto_id', $jenisId))
                 ->get(['panel_id', 'material_id', 'material_request_id', 'qty']);
 
             $mtoByRev = [];
@@ -162,6 +176,12 @@ class BreakdownController extends Controller
                 $m = round($mto[$key] ?? 0, 3);
                 $r = round($req[$key] ?? 0, 3);
 
+                // MTO revisi aktif 0 dan belum ada request: tidak ditampilkan
+                // (mis. material yang hanya ada di revisi lama)
+                if ($m == 0 && $r == 0) {
+                    continue;
+                }
+
                 // MTO tiap revisi (untuk kolom Rev)
                 $revs = [];
                 foreach ($revisions as $rev) {
@@ -188,20 +208,26 @@ class BreakdownController extends Controller
                         ->all(),
                 ]);
             }
+
+            $baMap = $this->beritaAcaraMap($project->id);
         }
 
-        // Hitungan badge (sebelum filter status)
-        $counts = [
-            'BOROS' => $all->where('status', 'BOROS')->count(),
-            'KURANG REQ' => $all->where('status', 'KURANG REQ')->count(),
-            'SESUAI MTO' => $all->where('status', 'SESUAI MTO')->count(),
-        ];
-
-        $list = $all
+        // Filter panel dan pencarian (tile ikut kedua filter ini, tapi belum filter status)
+        $scoped = $all
             ->when($panelId, fn ($c) => $c->where('panel_id', $panelId))
-            ->when($status, fn ($c) => $c->where('status', $status))
             ->when($q !== '', fn ($c) => $c->filter(fn ($r) => stripos($r->item_code, $q) !== false
                 || stripos($r->deskripsi, $q) !== false))
+            ->values();
+
+        // Hitungan tile (sebelum filter status)
+        $counts = [
+            'BOROS' => $scoped->where('status', 'BOROS')->count(),
+            'KURANG REQ' => $scoped->where('status', 'KURANG REQ')->count(),
+            'SESUAI MTO' => $scoped->where('status', 'SESUAI MTO')->count(),
+        ];
+
+        $list = $scoped
+            ->when($status, fn ($c) => $c->where('status', $status))
             ->sortBy([['panel', 'asc'], ['item_code', 'asc']])
             ->values();
 
@@ -211,7 +237,8 @@ class BreakdownController extends Controller
             'lokasis', 'lokasiId', 'projects', 'project', 'revision', 'revisions',
             'panels', 'panelId', 'status', 'statuses', 'q',
             'list', 'counts', 'hullStatus', 'hullStatuses',
-            'allMrs', 'mrs', 'selectedMr'
+            'allMrs', 'mrs', 'selectedMr',
+            'jenisMtos', 'jenisId', 'baMap'
         );
     }
 
@@ -222,5 +249,35 @@ class BreakdownController extends Controller
             $req == $mto => 'SESUAI MTO',
             default => 'KURANG REQ',
         };
+    }
+
+    /**
+     * Berita Acara satu hull per material: [material_id => [ringkasan BA, ...]] (terbaru dulu).
+     * Tiap BA membawa panel_id (null = berlaku untuk semua panel); view yang mencocokkan per baris panel.
+     */
+    private function beritaAcaraMap(int $projectId): array
+    {
+        return BeritaAcara::query()
+            ->with(['creator:id,username', 'panel:id,nama_panel', 'materials:id'])
+            ->where('project_id', $projectId)
+            ->latest()
+            ->get()
+            ->flatMap(fn ($ba) => $ba->materials->map(fn ($m) => [
+                'material_id' => $m->id,
+                'ba' => [
+                    'id' => $ba->id,
+                    'panel_id' => $ba->panel_id ? (int) $ba->panel_id : null,
+                    'nomor' => $ba->nomor_ba ?: 'BA #'.$ba->id,
+                    'status' => $ba->status,
+                    'keterangan' => $ba->keterangan,
+                    'panel' => $ba->panel->nama_panel ?? 'Semua panel',
+                    'oleh' => $ba->creator->username ?? '-',
+                    'tanggal' => $ba->created_at->format('d M Y'),
+                    'url' => url('/berita-acara?ba='.$ba->id),
+                ],
+            ]))
+            ->groupBy('material_id')
+            ->map(fn ($g) => $g->pluck('ba')->values()->all())
+            ->all();
     }
 }

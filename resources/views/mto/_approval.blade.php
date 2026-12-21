@@ -28,6 +28,8 @@
                 @php
                     $rev = $edit->revision;
                     $isBreakdown = $rev?->tipe === 'breakdown';
+                    // Kolom tabel: Material, Jenis, (Panel untuk Breakdown), Qty
+                    $jumlahKolom = $isBreakdown ? 4 : 3;
                     $sections = [
                         ['title' => 'Sebelum', 'rows' => $edit->old_items ?? [], 'tone' => 'text-slate-500'],
                         ['title' => 'Sesudah', 'rows' => $edit->items ?? [], 'tone' => 'text-blue-700'],
@@ -61,10 +63,7 @@
                                         <thead class="sticky top-0 bg-slate-50 text-left font-semibold text-slate-500">
                                             <tr>
                                                 <th class="px-2 py-1.5">Material</th>
-                                                {{-- Breakdown tidak lagi memakai Jenis MTO --}}
-                                                @unless ($isBreakdown)
-                                                    <th class="px-2 py-1.5">Jenis</th>
-                                                @endunless
+                                                <th class="px-2 py-1.5">Jenis</th>
                                                 @if ($isBreakdown)
                                                     <th class="px-2 py-1.5">Panel</th>
                                                 @endif
@@ -81,10 +80,8 @@
                                                         <span
                                                             class="block text-slate-500">{{ $m->deskripsi ?? '' }}</span>
                                                     </td>
-                                                    @unless ($isBreakdown)
-                                                        <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
-                                                            {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
-                                                    @endunless
+                                                    <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
+                                                        {{ $editJenis[$row['jenis_mto_id'] ?? 0] ?? '-' }}</td>
                                                     @if ($isBreakdown)
                                                         <td class="whitespace-nowrap px-2 py-1.5 text-slate-700">
                                                             {{ $editPanels[$row['panel_id'] ?? 0] ?? '-' }}</td>
@@ -95,7 +92,8 @@
                                                 </tr>
                                             @empty
                                                 <tr>
-                                                    <td colspan="3" class="px-2 py-3 text-center text-slate-400">
+                                                    <td colspan="{{ $jumlahKolom }}"
+                                                        class="px-2 py-3 text-center text-slate-400">
                                                         Tidak ada item</td>
                                                 </tr>
                                             @endforelse
@@ -129,15 +127,15 @@
                         </form>
                     </div>
                 </div>
-            @empty
-                <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
-            @endforelse
-        </div>
-    </dialog>
+                @empty
+                    <p class="py-8 text-center text-sm text-slate-400">Tidak ada pengajuan yang menunggu approval.</p>
+                @endforelse
+            </div>
+        </dialog>
 
-    @if (session('open_approval'))
-        <script>
-            document.getElementById('approvalModal').showModal();
-        </script>
+        @if (session('open_approval'))
+            <script>
+                document.getElementById('approvalModal').showModal();
+            </script>
+        @endif
     @endif
-@endif

@@ -5,29 +5,31 @@
     // Format: [label, path, icon, role, submenu (opsional)]
     // Format submenu: [label, path, icon, role (opsional, default ikut menu induk)]
     $menus = [
-        'Utama' => [['Dashboard', '/dashboard', 'bi-grid-1x2', $all], ['Project', '/projects', 'bi-folder2', $admin]],
+        'Utama' => [['Dashboard', '/dashboard', 'bi-grid-1x2', $all]],
         'Material' => [
             [
-                'MTO',
-                '/mto',
-                'bi-file-earmark-text',
+                'MTO Control',
+                '/mto-control',
+                'bi-stack',
                 $all,
                 [
-                    ['MTO Actual', '/mto/actual', 'bi-check2-square'],
+                    ['Project', '/projects', 'bi-folder2', $admin],
+                    ['MTO Plan', '/mto/actual', 'bi-check2-square'],
                     ['MTO Breakdown', '/mto/breakdown', 'bi-diagram-2'],
+                    ['Material Request', '/material-requests', 'bi-clipboard-check'],
+                    ['Summary', '/summary', 'bi-bar-chart-line'],
+                    ['Breakdown', '/breakdown', 'bi-table'],
+                    ['Berita Acara', '/berita-acara', 'bi-file-earmark-text'],
+                    ['Sisa MTO', '/sisa-mto', 'bi-clipboard-data'],
                 ],
             ],
-            ['Material Request', '/material-requests', 'bi-clipboard-check', $all],
-            ['Summary', '/summary', 'bi-bar-chart-line', $all],
-            ['Breakdown', '/breakdown', 'bi-table', $all],
-            ['Sisa MTO', '/sisa-mto', 'bi-clipboard-data', $all],
         ],
         'Pengaturan' => [
             [
                 'Master Data',
                 '/master-data',
                 'bi-database',
-                $admin,
+                ['superadmin'],
                 [
                     ['Material', '/materials', 'bi-box-seam'],
                     ['Panel', '/panels', 'bi-layers'],
@@ -113,7 +115,7 @@
                             ? collect($children)->contains(fn($c) => request()->is(ltrim($c[1], '/') . '*'))
                             : request()->is(ltrim($path, '/') . '*');
                         $itemClass =
-                            'relative flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-sm font-medium transition-colors ' .
+                            'relative flex w-full items-center gap-3 rounded-lg px-3.5 py-2.5 text-[13px] font-medium transition-colors ' .
                             ($active ? 'bg-white/10 text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white');
                     @endphp
 
@@ -128,7 +130,7 @@
                                     <span
                                         class="absolute -left-3 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-ktu-red"></span>
                                 @endif
-                                <i class="bi {{ $icon }} w-6 shrink-0 text-center text-xl"></i>
+                                <i class="bi {{ $icon }} w-6 shrink-0 text-center text-lg"></i>
                                 <span class="flex-1 whitespace-nowrap text-left transition-opacity duration-200"
                                     :class="collapsed && 'lg:opacity-0'">{{ $label }}</span>
                                 <i class="bi bi-chevron-down text-xs transition-transform duration-200"
@@ -169,7 +171,7 @@
                                 <span
                                     class="absolute -left-3 top-1/2 h-6 w-1 -translate-y-1/2 rounded-r-full bg-ktu-red"></span>
                             @endif
-                            <i class="bi {{ $icon }} w-6 shrink-0 text-center text-xl"></i>
+                            <i class="bi {{ $icon }} w-6 shrink-0 text-center text-lg"></i>
                             <span class="whitespace-nowrap transition-opacity duration-200"
                                 :class="collapsed && 'lg:opacity-0'">{{ $label }}</span>
                         </a>
@@ -182,6 +184,6 @@
     {{-- Info versi --}}
     <div class="shrink-0 border-t border-white/10 px-4 py-3 text-[11px] text-slate-400 whitespace-nowrap transition-opacity duration-200"
         :class="collapsed && 'lg:opacity-0'">
-        Material Monitor &middot; v1.0
+        Project Monitoring &middot; v1.0
     </div>
 </aside>

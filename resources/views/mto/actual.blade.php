@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'MTO Actual')
+@section('title', 'MTO Plan')
 
 @section('content')
     @php
@@ -15,7 +15,7 @@
         $dis = 'disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400';
         $base = array_filter(['lokasi' => $lokasiId, 'project' => $project?->id, 'jenis' => $jenisId]);
         $adaRevisi = $revisions->isNotEmpty();
-        $labelBuat = $adaRevisi ? 'Revisi Baru' : 'Buat Revisi';
+        $labelBuat = $adaRevisi ? 'Tambah Revisi' : 'Buat MTO';
     @endphp
 
     <div x-data="mtoActual({
@@ -34,7 +34,7 @@
 
         {{-- Header --}}
         <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">MTO Actual</h1>
+            <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">MTO Plan</h1>
 
             <div class="flex flex-wrap gap-2">
                 @if (auth()->user()->role === 'superadmin')
@@ -98,11 +98,11 @@
         @if (!$project)
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
                 @if (!$lokasiId)
-                    Pilih lokasi dan hull untuk melihat MTO Actual.
+                    Pilih lokasi dan hull untuk melihat MTO Plan.
                 @elseif ($projects->isEmpty())
                     Belum ada hull di lokasi ini.
                 @else
-                    Pilih hull untuk melihat MTO Actual.
+                    Pilih hull untuk melihat MTO Plan.
                 @endif
             </div>
         @elseif ($revision)
@@ -184,15 +184,15 @@
             <div class="mt-4">{{ $items->links() }}</div>
         @else
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
-                <p>Hull ini belum punya MTO Actual.</p>
+                <p>Hull ini belum punya MTO Plan.</p>
                 <button type="button" @click="openCreate()"
-                    class="mt-2 text-sm font-medium text-brand-700 hover:underline">Buat Revisi</button>
+                    class="mt-2 text-sm font-medium text-brand-700 hover:underline">Buat MTO Plan</button>
             </div>
         @endif
 
         {{-- ================= Modal revisi ================= --}}
         <x-modal show="openRev" size="3xl">
-            <x-slot:title>{{ $adaRevisi ? 'Revisi Actual Baru' : 'Buat Revisi Actual' }}</x-slot:title>
+            <x-slot:title>{{ $adaRevisi ? 'MTO Actual Baru' : 'Buat MTO Actual' }}</x-slot:title>
 
             <form method="POST" action="{{ url('/mto/actual/revisions') }}" @submit="beforeSubmit($event)"
                 class="space-y-4">

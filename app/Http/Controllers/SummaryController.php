@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BeritaAcara;
+use App\Models\JenisMto;
 use App\Models\Lokasi;
 use App\Models\Material;
 use App\Models\MaterialRequest;
@@ -24,6 +26,10 @@ class SummaryController extends Controller
         $lokasiId = (int) $request->lokasi ?: null;
 
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
+
+        // Filter jenis MTO: kosong = semua jenis
+        $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
+        $jenisId = $this->jenisDipilih($request, $jenisMtos);
 
         // Filter status hull: kosong = open + ongoing
         $hullStatus = array_key_exists((string) $request->hull_status, self::STATUSES)
@@ -59,6 +65,7 @@ class SummaryController extends Controller
         $mrs = collect();
         $selectedMr = null;
         $remarks = collect();
+        $baMap = [];
 
         if ($project && $revision) {
             $allMrs = MaterialRequest::where('project_id', $project->id)
@@ -66,8 +73,9 @@ class SummaryController extends Controller
 
             [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
-            $rows = $this->rows($revisions, $revision, $mrs->pluck('id'));
-            $remarks = $this->remarks($mrs);
+            $rows = $this->rows($revisions, $revision, $mrs->pluck('id'), $jenisId);
+            $remarks = $this->remarks($mrs, $jenisId);
+            $baMap = $this->beritaAcaraMap($project->id);
         }
 
         $list = $this->filter($rows, $request->status);
@@ -81,7 +89,8 @@ class SummaryController extends Controller
 
         return view('summary.index', compact(
             'lokasis', 'lokasiId', 'projects', 'project', 'revisions', 'revision', 'rows', 'list',
-            'allMrs', 'mrs', 'selectedMr', 'remarks', 'hullStatus', 'statuses'
+            'allMrs', 'mrs', 'selectedMr', 'remarks', 'hullStatus', 'statuses',
+            'jenisMtos', 'jenisId', 'baMap'
         ));
     }
 
@@ -112,13 +121,17 @@ class SummaryController extends Controller
         $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
         abort_unless($revision, 404, 'Hull ini belum punya revisi MTO Actual.');
 
+        $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
+        $jenisId = $this->jenisDipilih($request, $jenisMtos);
+        $jenis = $jenisId ? $jenisMtos->firstWhere('id', $jenisId) : null;
+
         $allMrs = MaterialRequest::where('project_id', $project->id)
             ->orderBy('tanggal_request')->orderBy('id')->get();
 
         [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
-        $rows = $this->rows($revisions, $revision, $mrs->pluck('id'));
-        $remarks = $this->remarks($mrs);
+        $rows = $this->rows($revisions, $revision, $mrs->pluck('id'), $jenisId);
+        $remarks = $this->remarks($mrs, $jenisId);
 
         $status = in_array($request->status, ['BOROS', 'KURANG REQ', 'SESUAI MTO'], true)
             ? $request->status
@@ -137,8 +150,16 @@ class SummaryController extends Controller
 
         return view('summary.print', compact(
             'project', 'revision', 'revisions', 'selectedMr', 'list', 'status', 'remarks',
-            'lokasiNama', 'hullStatusLabel'
+            'lokasiNama', 'hullStatusLabel', 'jenis'
         ));
+    }
+
+    // Jenis MTO dari filter; id yang tidak dikenal dianggap kosong (semua jenis)
+    private function jenisDipilih(Request $request, Collection $jenisMtos): ?int
+    {
+        $id = (int) $request->jenis ?: null;
+
+        return $id && $jenisMtos->contains('id', $id) ? $id : null;
     }
 
     /**
@@ -179,20 +200,24 @@ class SummaryController extends Controller
     }
 
     /**
-     * Per material, dijumlah lintas semua panel (seperti Excel).
+     * Per material, dijumlahkan lintas semua panel (seperti Excel).
+     * Kalau $jenisId diisi, MTO dan Request hanya dihitung untuk jenis itu.
+     * Baris dengan MTO aktif 0 dan request 0 tidak ditampilkan (mis. sisa dari revisi lama).
      *
      * @param  Collection<int, MtoRevision>  $revisions
      */
-    private function rows(Collection $revisions, MtoRevision $base, Collection $mrIds): Collection
+    private function rows(Collection $revisions, MtoRevision $base, Collection $mrIds, ?int $jenisId = null): Collection
     {
         $requested = RequestItem::query()
             ->whereIn('material_request_id', $mrIds)
+            ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
             ->groupBy('material_id')
             ->selectRaw('material_id, SUM(qty) as total')
             ->pluck('total', 'material_id');
 
         $mtoByRev = $revisions->mapWithKeys(fn ($rev) => [
             $rev->id => $rev->items()
+                ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
                 ->selectRaw('material_id, SUM(qty_mto) as total')
                 ->groupBy('material_id')
                 ->pluck('total', 'material_id'),
@@ -231,6 +256,7 @@ class SummaryController extends Controller
                     'revs' => $revs,
                 ];
             })
+            ->filter(fn ($r) => $r->qty_mto > 0 || $r->qty_req > 0)
             ->sortBy('item_code')
             ->values();
     }
@@ -245,8 +271,9 @@ class SummaryController extends Controller
     /**
      * Riwayat request per material, digabung per hari:
      * [material_id => [['tanggal' => Carbon, 'qty' => float], ...]] urut dari yang terlama.
+     * Kalau $jenisId diisi, hanya request dengan jenis itu.
      */
-    private function remarks(Collection $mrs): Collection
+    private function remarks(Collection $mrs, ?int $jenisId = null): Collection
     {
         if ($mrs->isEmpty()) {
             return collect();
@@ -256,6 +283,7 @@ class SummaryController extends Controller
 
         return RequestItem::query()
             ->whereIn('material_request_id', $mrs->pluck('id'))
+            ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
             ->groupBy('material_request_id', 'material_id')
             ->selectRaw('material_request_id, material_id, SUM(qty) as total')
             ->get()
@@ -268,5 +296,34 @@ class SummaryController extends Controller
                 ])
                 ->sortKeys()
                 ->values());
+    }
+
+    /**
+     * Berita Acara satu hull per material: [material_id => [ringkasan BA, ...]] (terbaru dulu).
+     * Dipakai popup status; BA lintas panel ikut karena Summary menjumlahkan semua panel.
+     */
+    private function beritaAcaraMap(int $projectId): array
+    {
+        return BeritaAcara::query()
+            ->with(['creator:id,username', 'panel:id,nama_panel', 'materials:id'])
+            ->where('project_id', $projectId)
+            ->latest()
+            ->get()
+            ->flatMap(fn ($ba) => $ba->materials->map(fn ($m) => [
+                'material_id' => $m->id,
+                'ba' => [
+                    'id' => $ba->id,
+                    'nomor' => $ba->nomor_ba ?: 'BA #'.$ba->id,
+                    'status' => $ba->status,
+                    'keterangan' => $ba->keterangan,
+                    'panel' => $ba->panel->nama_panel ?? 'Semua panel',
+                    'oleh' => $ba->creator->username ?? '-',
+                    'tanggal' => $ba->created_at->format('d M Y'),
+                    'url' => url('/berita-acara?ba='.$ba->id),
+                ],
+            ]))
+            ->groupBy('material_id')
+            ->map(fn ($g) => $g->pluck('ba')->values()->all())
+            ->all();
     }
 }

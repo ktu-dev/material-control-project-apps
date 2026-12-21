@@ -25,7 +25,7 @@ class MtoController extends Controller
     // Item per halaman di tabel MTO
     private const PER_HALAMAN = 100;
 
-    // false = total Breakdown > Actual hanya diberi peringatan merah (masih bisa disimpan)
+    // false = total Breakdown > Actual (per jenis + material) hanya diberi peringatan merah (masih bisa disimpan)
     // true  = total Breakdown > Actual ditolak (UI dan server)
     private const BLOKIR_MELEBIHI = false;
 
@@ -63,7 +63,7 @@ class MtoController extends Controller
         $projectOptions = $this->projectOptions();
         $blokirMelebihi = self::BLOKIR_MELEBIHI;
 
-        // Peringatan permanen: material yang total Breakdown-nya belum sama dengan Qty Plan (Actual aktif)
+        // Peringatan permanen: jenis + material yang total Breakdown-nya belum sama dengan Qty Plan (Actual aktif)
         [$selisihMto, $selisihTotal] = $revision && $actualAktifRev !== null
             ? $this->selisihTerhadapActual($revision)
             : [[], 0];
@@ -82,15 +82,7 @@ class MtoController extends Controller
     {
         $data = $this->validasi($request, true);
 
-        // Breakdown tanpa jenis: satu kombinasi material + panel hanya boleh sekali dalam satu revisi
-        $keys = collect($data['items'])->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
-
-        if ($keys->count() !== $keys->unique()->count()) {
-            throw ValidationException::withMessages([
-                'items' => 'Satu material hanya boleh satu baris per panel dalam satu revisi.',
-            ]);
-        }
-
+        $this->periksaDobelBreakdown($data);
         $this->periksaTerhadapActual($data);
 
         $revision = $this->simpanRevisi($data, MtoRevision::BREAKDOWN);
@@ -182,14 +174,7 @@ class MtoController extends Controller
         $data = $this->validasi($request, $breakdown);
 
         if ($breakdown) {
-            $keys = collect($data['items'])->map(fn ($i) => $i['material_id'].'-'.$i['panel_id']);
-
-            if ($keys->count() !== $keys->unique()->count()) {
-                throw ValidationException::withMessages([
-                    'items' => 'Satu material hanya boleh satu baris per panel dalam satu revisi.',
-                ]);
-            }
-
+            $this->periksaDobelBreakdown($data);
             $this->periksaTerhadapActual($data);
         }
 
@@ -303,6 +288,7 @@ class MtoController extends Controller
             $actual = $this->actualAktif($project->id);
 
             // null = hull belum punya Actual aktif; selain itu {jenis_id: {material_id: qty}}
+            // Dari sini form Breakdown menentukan jenis dan material yang boleh dipilih
             $data['actual'] = $actual === null ? null : $this->asObjects($actual);
 
             // Nomor Rev Actual aktif yang diikuti Breakdown
@@ -350,10 +336,11 @@ class MtoController extends Controller
         $items = $revision->items()
             ->with(['material', 'jenisMto'])
             ->when($jenisId, fn ($q) => $q->where('jenis_mto_id', $jenisId))
+            ->orderBy('jenis_mto_id')
             ->orderBy('id')
             ->get()
-            // Material yang sama di beberapa panel dijumlahkan jadi satu baris
-            ->groupBy('material_id')
+            // Per jenis + material; material yang sama di beberapa panel (Breakdown) dijumlahkan jadi satu baris
+            ->groupBy(fn ($i) => (int) $i->jenis_mto_id.'-'.$i->material_id)
             ->map(function ($group) {
                 $first = $group->first();
                 $first->qty_mto = $group->sum(fn ($i) => (float) $i->qty_mto);
@@ -553,8 +540,8 @@ class MtoController extends Controller
             ->all();
     }
 
-    // Selisih satu revisi Breakdown terhadap MTO Actual aktif, per material (semua jenis dan semua panel dijumlahkan).
-    // Mengembalikan [daftar (maks. 10), jumlah material yang belum sesuai]; kosong = sudah sesuai semua
+    // Selisih satu revisi Breakdown terhadap MTO Actual aktif, per jenis + material (semua panel dijumlahkan).
+    // Mengembalikan [daftar (maks. 10), jumlah baris yang belum sesuai]; kosong = sudah sesuai semua
     private function selisihTerhadapActual(MtoRevision $revision): array
     {
         $actual = $this->actualAktif($revision->project_id);
@@ -563,40 +550,55 @@ class MtoController extends Controller
             return [[], 0];
         }
 
+        // Kunci: "jenis_id-material_id". Item lama tanpa jenis memakai jenis 0, jadi ikut tertandai tidak sesuai
         $plan = [];
-        foreach ($actual as $perMaterial) {
-            foreach ($perMaterial as $id => $qty) {
-                $plan[$id] = ($plan[$id] ?? 0) + $qty;
+        foreach ($actual as $jenisId => $perMaterial) {
+            foreach ($perMaterial as $materialId => $qty) {
+                $plan[$jenisId.'-'.$materialId] = (int) $qty;
             }
         }
 
         $breakdown = MtoItem::where('mto_revision_id', $revision->id)
-            ->selectRaw('material_id, SUM(qty_mto) as total')
-            ->groupBy('material_id')
-            ->pluck('total', 'material_id')
-            ->map(fn ($q) => (int) round((float) $q))
+            ->selectRaw('jenis_mto_id, material_id, SUM(qty_mto) as total')
+            ->groupBy('jenis_mto_id', 'material_id')
+            ->get()
+            ->mapWithKeys(fn ($r) => [
+                (int) $r->jenis_mto_id.'-'.(int) $r->material_id => (int) round((float) $r->total),
+            ])
             ->all();
 
         $beda = [];
-        foreach ($plan + $breakdown as $id => $_) {
-            $p = $plan[$id] ?? 0;
-            $b = $breakdown[$id] ?? 0;
+        foreach ($plan + $breakdown as $key => $_) {
+            $p = $plan[$key] ?? 0;
+            $b = $breakdown[$key] ?? 0;
 
             if ($p !== $b) {
-                $beda[$id] = ['plan' => $p, 'breakdown' => $b];
+                $beda[$key] = ['plan' => $p, 'breakdown' => $b];
             }
         }
 
         $total = count($beda);
-        $materials = Material::whereIn('id', array_slice(array_keys($beda), 0, 10))
+        $sepuluh = array_slice($beda, 0, 10, true);
+
+        $materialIds = collect(array_keys($sepuluh))
+            ->map(fn ($key) => (int) explode('-', (string) $key)[1])
+            ->unique()
+            ->all();
+
+        $materials = Material::whereIn('id', $materialIds)
             ->get(['id', 'item_code', 'deskripsi'])
             ->keyBy('id');
 
+        $jenisNama = JenisMto::pluck('nama_jenis_mto', 'id');
+
         $daftar = [];
-        foreach (array_slice($beda, 0, 10, true) as $id => $v) {
+        foreach ($sepuluh as $key => $v) {
+            [$jid, $mid] = array_map('intval', explode('-', (string) $key));
+
             $daftar[] = [
-                'code' => $materials[$id]->item_code ?? (string) $id,
-                'desc' => $materials[$id]->deskripsi ?? (string) $id,
+                'code' => $materials[$mid]->item_code ?? (string) $mid,
+                'desc' => $materials[$mid]->deskripsi ?? (string) $mid,
+                'jenis' => $jid ? ($jenisNama[$jid] ?? '-') : 'Tanpa jenis',
                 'plan' => $v['plan'],
                 'breakdown' => $v['breakdown'],
             ];
@@ -605,8 +607,21 @@ class MtoController extends Controller
         return [$daftar, $total];
     }
 
-    // Breakdown tanpa jenis: material harus ada di Actual aktif (jenis apa pun);
-    // total per material (semua panel) dibandingkan dengan total Actual material itu dari semua jenis
+    // Breakdown: satu kombinasi material + jenis + panel hanya boleh sekali dalam satu revisi
+    private function periksaDobelBreakdown(array $data): void
+    {
+        $keys = collect($data['items'])
+            ->map(fn ($i) => $i['material_id'].'-'.$i['jenis_mto_id'].'-'.$i['panel_id']);
+
+        if ($keys->count() !== $keys->unique()->count()) {
+            throw ValidationException::withMessages([
+                'items' => 'Satu material hanya boleh satu baris per jenis dan panel dalam satu revisi.',
+            ]);
+        }
+    }
+
+    // Breakdown: material harus ada di Actual aktif pada jenis yang sama;
+    // total per jenis + material (semua panel) dibandingkan dengan Qty Actual jenis + material itu
     private function periksaTerhadapActual(array $data): void
     {
         $actual = $this->actualAktif((int) $data['project_id']);
@@ -618,28 +633,26 @@ class MtoController extends Controller
         }
 
         $rev = $this->actualAktifRev((int) $data['project_id']);
+        $jenisNama = JenisMto::pluck('nama_jenis_mto', 'id');
 
-        // {material_id: total qty Actual dari semua jenis}
-        $actualMat = [];
-        foreach ($actual as $perMaterial) {
-            foreach ($perMaterial as $id => $qty) {
-                $actualMat[$id] = ($actualMat[$id] ?? 0) + $qty;
-            }
-        }
-
-        // Material Breakdown harus ada di MTO Actual aktif hull ini
+        // Kombinasi jenis + material Breakdown harus ada di MTO Actual aktif hull ini
         $diLuar = collect($data['items'])
-            ->pluck('material_id')
-            ->map(fn ($v) => (int) $v)
-            ->unique()
-            ->filter(fn ($id) => ! array_key_exists($id, $actualMat))
+            ->filter(fn ($i) => ! isset($actual[(int) $i['jenis_mto_id']][(int) $i['material_id']]))
+            ->unique(fn ($i) => $i['jenis_mto_id'].'-'.$i['material_id'])
             ->values();
 
         if ($diLuar->isNotEmpty()) {
-            $kode = Material::whereIn('id', $diLuar->take(5))->pluck('item_code')->implode(', ');
+            $contoh = $diLuar->take(5);
+            $kodeMap = Material::whereIn('id', $contoh->pluck('material_id')->map(fn ($v) => (int) $v))
+                ->pluck('item_code', 'id');
+
+            $daftar = $contoh->map(fn ($i) => ($kodeMap[(int) $i['material_id']] ?? $i['material_id'])
+                .' ('.($jenisNama[(int) $i['jenis_mto_id']] ?? '-').')')
+                ->implode(', ');
 
             throw ValidationException::withMessages([
-                'items' => 'Material tidak ada di MTO Actual Rev '.$rev.' (aktif): '.$kode.($diLuar->count() > 5 ? ' dan lainnya.' : '.'),
+                'items' => 'Material tidak ada di MTO Actual Rev '.$rev.' (aktif) pada jenis yang dipilih: '
+                    .$daftar.($diLuar->count() > 5 ? ' dan lainnya.' : '.'),
             ]);
         }
 
@@ -647,29 +660,34 @@ class MtoController extends Controller
             return;
         }
 
+        // Total Breakdown per jenis + material (semua panel dijumlahkan)
         $totals = [];
         foreach ($data['items'] as $i) {
-            $id = (int) $i['material_id'];
-            $totals[$id] = ($totals[$id] ?? 0) + (int) $i['qty_mto'];
+            $key = (int) $i['jenis_mto_id'].'-'.(int) $i['material_id'];
+            $totals[$key] = ($totals[$key] ?? 0) + (int) $i['qty_mto'];
         }
 
         $lebih = [];
-        foreach ($totals as $id => $total) {
-            if ($total > ($actualMat[$id] ?? 0)) {
-                $lebih[] = $id;
+        foreach ($totals as $key => $total) {
+            [$jid, $mid] = array_map('intval', explode('-', (string) $key));
+
+            if ($total > ($actual[$jid][$mid] ?? 0)) {
+                $lebih[$key] = ['jenis' => $jid, 'material' => $mid, 'plan' => $actual[$jid][$mid] ?? 0, 'total' => $total];
             }
         }
 
         if ($lebih) {
-            $kodeMap = Material::whereIn('id', array_slice($lebih, 0, 5))->pluck('item_code', 'id');
+            $lima = array_slice($lebih, 0, 5, true);
+            $kodeMap = Material::whereIn('id', collect($lima)->pluck('material')->all())->pluck('item_code', 'id');
 
             $pesan = [];
-            foreach (array_slice($lebih, 0, 5) as $id) {
-                $pesan[] = ($kodeMap[$id] ?? $id).' melebihi Qty Plan: plan '.($actualMat[$id] ?? 0).', breakdown '.$totals[$id];
+            foreach ($lima as $v) {
+                $pesan[] = ($kodeMap[$v['material']] ?? $v['material']).' ('.($jenisNama[$v['jenis']] ?? '-').')'
+                    .' melebihi Qty Plan: plan '.$v['plan'].', breakdown '.$v['total'];
             }
 
             throw ValidationException::withMessages([
-                'items' => implode('; ', $pesan).(count($lebih) > 5 ? '; dan '.(count($lebih) - 5).' material lainnya.' : '.'),
+                'items' => implode('; ', $pesan).(count($lebih) > 5 ? '; dan '.(count($lebih) - 5).' lainnya.' : '.'),
             ]);
         }
     }
@@ -686,14 +704,13 @@ class MtoController extends Controller
             'items' => ['required', 'array', 'min:1', 'max:5000'],
             'items.*.material_id' => ['required', 'integer'],
             'items.*.qty_mto' => ['required', 'integer', 'min:0', 'max:99999999'],
+            // Actual dan Breakdown sama-sama wajib punya jenis MTO (tabel kecil, aman pakai Rule::in)
+            'items.*.jenis_mto_id' => ['required', Rule::in(JenisMto::pluck('id')->all())],
         ];
 
         if ($breakdown) {
-            // Breakdown: panel wajib, jenis MTO tidak dipakai
+            // Breakdown: panel juga wajib
             $aturan['items.*.panel_id'] = ['required', Rule::in(Panel::pluck('id')->all())];
-        } else {
-            // Actual: jenis MTO wajib (tabel kecil, aman pakai Rule::in)
-            $aturan['items.*.jenis_mto_id'] = ['required', Rule::in(JenisMto::pluck('id')->all())];
         }
 
         $data = $request->validate($aturan, [

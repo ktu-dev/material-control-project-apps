@@ -27,78 +27,85 @@ class SisaMtoController extends Controller
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
         $lokasiNames = $lokasis->pluck('nama_lokasi', 'id');
 
-        // Hull di dropdown mengikuti lokasi
+        // Hull di filter mengikuti lokasi
         $projects = Project::query()
             ->when($lokasiId, fn ($q2) => $q2->where('lokasi_id', $lokasiId))
             ->orderBy('hull_no')
             ->get();
 
-        // Kosong = semua hull di lokasi yang dipilih
-        $projectId = (int) $request->project ?: null;
-        if ($projectId && ! $projects->contains('id', $projectId)) {
-            $projectId = null;
-        }
+        // Hull terpilih (boleh banyak). Kosong = semua hull di lokasi
+        $hullIds = collect((array) $request->hull)
+            ->map(fn ($v) => (int) $v)
+            ->filter(fn ($id) => $projects->contains('id', $id))
+            ->values()
+            ->all();
 
-        $scope = $projectId ? $projects->where('id', $projectId) : $projects;
-        $hullById = $scope->keyBy('id');
+        $scope = $hullIds ? $projects->whereIn('id', $hullIds) : $projects;
+        $lokasiByHull = $scope->pluck('lokasi_id', 'id'); // [project_id => lokasi_id]
 
-        // MTO Breakdown aktif per hull: [revision_id => project_id]
+        // MTO Plan (Actual) aktif per hull: [revision_id => project_id]
         $revProject = MtoRevision::whereIn('project_id', $scope->pluck('id'))
-            ->tipe(MtoRevision::BREAKDOWN)
+            ->tipe(MtoRevision::ACTUAL)
             ->where('is_active', true)
             ->pluck('project_id', 'id');
 
-        // MTO per [project][material]
+        // Hull yang dihitung = hull yang punya Plan aktif
+        $hullAktif = $revProject->values()->unique();
+
+        // MTO per [lokasi][material], semua hull + semua jenis dijumlahkan
         $mto = [];
         MtoItem::whereIn('mto_revision_id', $revProject->keys())
             ->groupBy('mto_revision_id', 'material_id')
             ->selectRaw('mto_revision_id, material_id, SUM(qty_mto) as total')
             ->get()
-            ->each(function ($r) use (&$mto, $revProject) {
-                $mto[$revProject[$r->mto_revision_id]][$r->material_id] = (float) $r->total;
+            ->each(function ($r) use (&$mto, $revProject, $lokasiByHull) {
+                $lid = $lokasiByHull[$revProject[$r->mto_revision_id]] ?? null;
+                if ($lid === null) {
+                    return;
+                }
+                $mto[$lid][$r->material_id] = ($mto[$lid][$r->material_id] ?? 0) + (float) $r->total;
             });
 
-        // Request per [project][material]
+        // Request per [lokasi][material], hanya dari hull yang dihitung
         $req = [];
         DB::table('request_items')
             ->join('material_requests', 'material_requests.id', '=', 'request_items.material_request_id')
-            ->whereIn('material_requests.project_id', $revProject->values())
+            ->whereIn('material_requests.project_id', $hullAktif)
             ->groupBy('material_requests.project_id', 'request_items.material_id')
             ->selectRaw('material_requests.project_id as pid, request_items.material_id as mid, SUM(request_items.qty) as total')
             ->get()
-            ->each(function ($r) use (&$req) {
-                $req[$r->pid][$r->mid] = (float) $r->total;
+            ->each(function ($r) use (&$req, $lokasiByHull) {
+                $lid = $lokasiByHull[$r->pid] ?? null;
+                if ($lid === null) {
+                    return;
+                }
+                $req[$lid][$r->mid] = ($req[$lid][$r->mid] ?? 0) + (float) $r->total;
             });
 
         $materials = Material::get(['id', 'item_code', 'deskripsi'])->keyBy('id');
 
-        // Satu baris per hull + material
+        // Satu baris per lokasi + material
         $all = collect();
-        foreach ($revProject->values()->unique() as $pid) {
-            $hull = $hullById[$pid] ?? null;
-            if (! $hull) {
-                continue;
-            }
+        $lokasiIds = collect(array_keys($mto))->merge(array_keys($req))->unique();
 
-            $mids = collect(array_keys($mto[$pid] ?? []))->merge(array_keys($req[$pid] ?? []))->unique();
+        foreach ($lokasiIds as $lid) {
+            $mids = collect(array_keys($mto[$lid] ?? []))->merge(array_keys($req[$lid] ?? []))->unique();
 
             foreach ($mids as $mid) {
                 if (! isset($materials[$mid])) {
                     continue;
                 }
 
-                $m = round($mto[$pid][$mid] ?? 0, 3);
-                $r = round($req[$pid][$mid] ?? 0, 3);
+                $m = round($mto[$lid][$mid] ?? 0, 3);
+                $r = round($req[$lid][$mid] ?? 0, 3);
                 $sisa = round($m - $r, 3);
 
-                // Material yang pas (MTO = Request) tidak ditampilkan
                 if ($sisa == 0) {
                     continue;
                 }
 
                 $all->push((object) [
-                    'lokasi' => $lokasiNames[$hull->lokasi_id] ?? '-',
-                    'hull_no' => $hull->hull_no,
+                    'lokasi' => $lokasiNames[$lid] ?? '-',
                     'item_code' => $materials[$mid]->item_code,
                     'deskripsi' => $materials[$mid]->deskripsi,
                     'qty_mto' => $m,
@@ -109,7 +116,6 @@ class SisaMtoController extends Controller
             }
         }
 
-        // Hitungan badge (sebelum filter status dan pencarian)
         $counts = [
             'SISA' => $all->where('status', 'SISA')->count(),
             'KURANG' => $all->where('status', 'KURANG')->count(),
@@ -119,7 +125,7 @@ class SisaMtoController extends Controller
             ->when($status, fn ($c) => $c->where('status', $status))
             ->when($q !== '', fn ($c) => $c->filter(fn ($r) => stripos($r->item_code, $q) !== false
                 || stripos($r->deskripsi, $q) !== false))
-            ->sortBy([['lokasi', 'asc'], ['hull_no', 'asc'], ['item_code', 'asc']])
+            ->sortBy([['lokasi', 'asc'], ['item_code', 'asc']])
             ->values();
 
         $page = max(1, (int) $request->page);
@@ -131,13 +137,13 @@ class SisaMtoController extends Controller
             ['path' => $request->url(), 'query' => $request->query()]
         );
 
-        // Hull yang belum punya MTO Breakdown aktif (tidak ikut dihitung)
-        $tanpaMto = $scope->reject(fn ($p) => $revProject->contains($p->id))->pluck('hull_no')->values();
+        // Hull yang belum punya MTO Plan aktif (tidak ikut dihitung)
+        $tanpaMto = $scope->reject(fn ($p) => $hullAktif->contains($p->id))->pluck('hull_no')->values();
 
         $statuses = self::STATUSES;
 
         return view('sisa-mto.index', compact(
-            'lokasis', 'lokasiId', 'projects', 'projectId', 'q', 'status', 'statuses',
+            'lokasis', 'lokasiId', 'projects', 'hullIds', 'q', 'status', 'statuses',
             'list', 'counts', 'tanpaMto'
         ));
     }

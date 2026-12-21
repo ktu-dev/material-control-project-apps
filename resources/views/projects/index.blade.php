@@ -120,7 +120,7 @@
                 class="flex flex-col gap-2 border-b border-slate-200 p-3 sm:flex-row sm:items-center sm:justify-between sm:p-4">
                 <div class="relative w-full sm:max-w-sm">
                     <i class="bi bi-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                    <input type="text" name="q" value="{{ request('q') }}" placeholder="Cari hull no"
+                    <input type="text" name="q" value="{{ request('q') }}" placeholder="Cari hull"
                         class="block w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
                 </div>
                 <p class="text-xs text-slate-500">
@@ -178,7 +178,7 @@
                     <thead class="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
                         <tr>
                             <th class="w-16 px-4 py-3">No</th>
-                            <th class="px-4 py-3">Hull No</th>
+                            <th class="px-4 py-3">Hull</th>
                             <th class="px-4 py-3">Ukuran Kapal</th>
                             <th class="px-4 py-3">Jenis Kapal</th>
                             <th class="px-4 py-3">Lokasi</th>
@@ -250,7 +250,7 @@
                 <input type="hidden" name="_action" :value="action">
 
                 <div>
-                    <label for="hull_no" class="mb-1 block text-sm font-medium text-slate-700">Hull No</label>
+                    <label for="hull_no" class="mb-1 block text-sm font-medium text-slate-700">Hull</label>
                     <input id="hull_no" name="hull_no" type="text" required x-ref="hull" x-model="hull"
                         placeholder="Contoh: 1991"
                         class="block w-full rounded-lg border bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 {{ $errors->has('hull_no') ? 'border-red-400 focus:ring-red-200' : 'border-slate-300 focus:border-brand-600 focus:ring-brand-600/20' }}">

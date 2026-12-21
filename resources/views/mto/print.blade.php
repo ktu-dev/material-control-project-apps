@@ -4,6 +4,8 @@
     // Contoh: "ELECTRICAL - PLANNER" (Actual) atau "ELECTRICAL - BREAKDOWN"; tanpa filter = "SEMUA MTO - ..."
     $namaJenis = $jenis ? strtoupper($jenis->nama_jenis_mto) : 'SEMUA MTO';
     $subjudul = $namaJenis . ' - ' . ($isActual ? 'PLANNER' : 'BREAKDOWN');
+    // Tanpa filter jenis: item dikelompokkan per jenis, tiap jenis punya judul dan nomor urut sendiri
+    $groups = $items->groupBy(fn($i) => (int) $i->jenis_mto_id);
 @endphp
 <!DOCTYPE html>
 <html lang="id">
@@ -204,6 +206,12 @@
             background: #fff;
         }
 
+        /* Judul jenis MTO (hanya saat tidak ada filter jenis) */
+        table.items td.jenis-head {
+            font-weight: bold;
+            text-align: left;
+            background: #e8edf5;
+        }
 
         table.items thead {
             display: table-header-group;
@@ -211,6 +219,11 @@
 
         table.items tr {
             page-break-inside: avoid;
+        }
+
+        /* Judul jenis tidak ditinggal sendirian di bawah halaman */
+        table.items tr.jenis-row {
+            page-break-after: avoid;
         }
     </style>
 </head>
@@ -323,12 +336,23 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach ($items as $it)
-                                <tr>
-                                    <td align="center">{{ $loop->iteration }}</td>
-                                    <td>{{ $it->material->deskripsi ?? '-' }}</td>
-                                    <td align="center">{{ $it->qty_mto > 0 ? $fmt($it->qty_mto) : '-' }}</td>
-                                </tr>
+                            @foreach ($groups as $rows)
+                                {{-- Tanpa filter jenis: judul per jenis, nomor urut mulai dari 1 lagi di tiap jenis --}}
+                                @unless ($jenis)
+                                    <tr class="jenis-row">
+                                        <td colspan="3" class="jenis-head">
+                                            {{ strtoupper($rows->first()->jenisMto->nama_jenis_mto ?? 'Tanpa jenis') }}
+                                        </td>
+                                    </tr>
+                                @endunless
+
+                                @foreach ($rows as $it)
+                                    <tr>
+                                        <td align="center">{{ $loop->iteration }}</td>
+                                        <td>{{ $it->material->deskripsi ?? '-' }}</td>
+                                        <td align="center">{{ $it->qty_mto > 0 ? $fmt($it->qty_mto) : '-' }}</td>
+                                    </tr>
+                                @endforeach
                             @endforeach
                         </tbody>
                     </table>
