@@ -134,6 +134,9 @@ class DashboardController extends Controller
             ])
             ->values();
 
+        // Untuk chart: semua item tanpa pagination (ikut filter status kalau dipilih)
+        $chartItems = $status ? $problem : $all;
+
         $perPage = 20;
         $page = max(1, (int) $request->page);
         $list = new LengthAwarePaginator(
@@ -149,7 +152,7 @@ class DashboardController extends Controller
         return view('dashboard', compact(
             'lokasis', 'jenisKapals', 'projects', 'lokasiId', 'jenisId', 'projectId', 'dari', 'sampai',
             'status', 'filtered', 'list', 'boros', 'kurang', 'sesuai',
-            'totalMto', 'totalReq', 'progress'
+            'totalMto', 'totalReq', 'fulfilled', 'progress', 'chartItems'
         ));
     }
 
