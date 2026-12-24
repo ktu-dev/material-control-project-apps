@@ -115,7 +115,7 @@ class MaterialRequestController extends Controller
 
     public function create(Request $request): View
     {
-        $all = Project::orderBy('hull_no')->get(['id', 'hull_no', 'ukuran_kapal', 'lokasi_id']);
+        $all = Project::orderBy('hull_no')->get(['id', 'hull_no', 'ukuran_kapal', 'lokasi_id', 'jenis_kapal_id']);
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
 
         $project = $all->firstWhere('id', (int) ($request->project ?? old('project_id')));
@@ -132,7 +132,8 @@ class MaterialRequestController extends Controller
         $projects = $all->filter(fn ($p) => (int) $p->lokasi_id === $lokasiId)->values();
         $project ??= $projects->sortByDesc('id')->first();
 
-        $panels = Panel::orderBy('nama_panel')->get(['id', 'nama_panel']);
+        // Panel yang boleh dipilih = panel untuk jenis kapal hull ini
+        $panels = Panel::untukJenisKapal($project?->jenis_kapal_id)->orderBy('nama_panel')->get(['id', 'nama_panel']);
 
         // Material + jenis yang boleh di-request = isi MTO Actual aktif hull ini
         $jenisMap = $project ? $this->mtoMap((int) $project->id) : [];
@@ -190,7 +191,7 @@ class MaterialRequestController extends Controller
     {
         $this->authorizeEdit();
 
-        $materialRequest->load('project:id,hull_no,ukuran_kapal');
+        $materialRequest->load('project:id,hull_no,ukuran_kapal,jenis_kapal_id');
 
         $rows = old('items') ?: RequestItem::where('material_request_id', $materialRequest->id)
             ->orderBy('id')
@@ -215,6 +216,15 @@ class MaterialRequestController extends Controller
             collect($rows)->pluck('material_id')->filter()->map(fn ($v) => (int) $v)->all()
         ));
 
+        // Sama untuk panel: yang sudah ada di request tetap tampil, walau bukan untuk jenis kapal hull ini
+        $panelIds = collect($rows)->pluck('panel_id')->filter()->map(fn ($v) => (int) $v)->unique()->all();
+
+        $panels = Panel::where(fn ($q) => $q
+            ->untukJenisKapal($materialRequest->project?->jenis_kapal_id)
+            ->orWhereIn('id', $panelIds))
+            ->orderBy('nama_panel')
+            ->get(['id', 'nama_panel']);
+
         return view('material-requests.edit', [
             'mr' => $materialRequest,
             'project' => $materialRequest->project,
@@ -222,7 +232,7 @@ class MaterialRequestController extends Controller
             'pending' => $pending,
             'hasMto' => ! empty($jenisMap),
             'jenisMap' => $jenisMap,
-            'panels' => Panel::orderBy('nama_panel')->get(['id', 'nama_panel']),
+            'panels' => $panels,
             'materials' => Material::whereIn('id', $materialIds)->orderBy('item_code')
                 ->get(['id', 'item_code', 'deskripsi']),
             'jenisList' => JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']),
@@ -458,6 +468,24 @@ class MaterialRequestController extends Controller
         }
     }
 
+    // Pastikan panel tiap item memang untuk jenis kapal hull itu
+    private function assertPanelSesuai(array $items, int $projectId): void
+    {
+        $jenisKapalId = Project::whereKey($projectId)->value('jenis_kapal_id');
+        $boleh = Panel::untukJenisKapal($jenisKapalId)->pluck('id')->flip();
+        $errors = [];
+
+        foreach (array_values($items) as $n => $i) {
+            if (! $boleh->has((int) $i['panel_id'])) {
+                $errors["items.$n.panel_id"] = 'Panel pada item '.($n + 1).' tidak sesuai dengan jenis kapal hull ini.';
+            }
+        }
+
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+    }
+
     private function applyChanges(MaterialRequest $mr, $tanggal, array $items): void
     {
         $mr->update(['tanggal_request' => Carbon::parse($tanggal)]);
@@ -539,6 +567,7 @@ class MaterialRequestController extends Controller
         ]);
 
         $this->assertInMto($data['items'], $projectId);
+        $this->assertPanelSesuai($data['items'], $projectId);
 
         return $data;
     }

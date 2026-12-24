@@ -144,17 +144,29 @@ class MtoController extends Controller
     {
         $this->authorizeEdit();
 
-        $revision->load('project:id,hull_no,ukuran_kapal');
+        $revision->load('project:id,hull_no,ukuran_kapal,jenis_kapal_id');
 
         $breakdown = $revision->tipe === MtoRevision::BREAKDOWN;
         $actual = $breakdown ? $this->actualAktif($revision->project_id) : null;
 
+        $items = $this->itemsOf($revision);
+
+        // Panel untuk jenis kapal hull ini; panel yang sudah dipakai di revisi tetap tampil
+        // (validasi akan menolaknya saat disimpan, jadi pengguna tahu harus menggantinya)
+        $panelIds = collect($items)->pluck('panel_id')->filter()->map(fn ($v) => (int) $v)->unique()->all();
+
+        $panels = Panel::where(fn ($q) => $q
+            ->untukJenisKapal($revision->project?->jenis_kapal_id)
+            ->orWhereIn('id', $panelIds))
+            ->orderBy('nama_panel')
+            ->get(['id', 'nama_panel']);
+
         return view('mto.edit', [
             'revision' => $revision,
             'project' => $revision->project,
-            'items' => $this->itemsOf($revision),
+            'items' => $items,
             'materialOptions' => $this->materialOptions(),
-            'panels' => Panel::orderBy('nama_panel')->get(['id', 'nama_panel']),
+            'panels' => $panels,
             'jenisMtos' => JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']),
             // {jenis_id: {material_id: qty}}; (object) supaya {} tetap jadi JSON object, bukan array kosong
             'actual' => $actual === null ? null : $this->asObjects($actual),
@@ -293,6 +305,12 @@ class MtoController extends Controller
 
             // Nomor Rev Actual aktif yang diikuti Breakdown
             $data['actual_rev'] = $this->actualAktifRev($project->id);
+
+            // Panel yang boleh dipilih = panel untuk jenis kapal hull ini
+            $data['panel_ids'] = Panel::untukJenisKapal($project->jenis_kapal_id)
+                ->pluck('id')
+                ->map(fn ($id) => (string) $id)
+                ->values();
 
             // Material yang ada di Actual aktif hull ini (semua jenis)
             $materialIds = $actual === null
@@ -692,6 +710,29 @@ class MtoController extends Controller
         }
     }
 
+    // Breakdown: panel harus panel untuk jenis kapal hull itu
+    private function periksaPanelSesuai(array $data): void
+    {
+        $jenisKapalId = Project::whereKey((int) $data['project_id'])->value('jenis_kapal_id');
+        $boleh = Panel::untukJenisKapal($jenisKapalId)->pluck('id')->flip();
+
+        $salah = collect($data['items'])
+            ->pluck('panel_id')
+            ->map(fn ($v) => (int) $v)
+            ->unique()
+            ->reject(fn ($id) => $boleh->has($id))
+            ->values();
+
+        if ($salah->isNotEmpty()) {
+            $nama = Panel::whereIn('id', $salah->take(5))->orderBy('nama_panel')->pluck('nama_panel')->implode(', ');
+
+            throw ValidationException::withMessages([
+                'items' => 'Panel tidak sesuai dengan jenis kapal hull ini: '
+                    .$nama.($salah->count() > 5 ? ' dan lainnya.' : '.'),
+            ]);
+        }
+    }
+
     private function validasi(Request $request, bool $breakdown): array
     {
         // Item dikirim sebagai satu string JSON supaya tidak kena batas max_input_vars
@@ -737,6 +778,11 @@ class MtoController extends Controller
             throw ValidationException::withMessages([
                 'items' => 'Ada item dengan material yang tidak valid.',
             ]);
+        }
+
+        // Breakdown: panel harus sesuai jenis kapal hull
+        if ($breakdown) {
+            $this->periksaPanelSesuai($data);
         }
 
         // Actual tidak punya panel, jadi material tidak boleh dobel dalam satu jenis

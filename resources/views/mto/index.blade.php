@@ -493,6 +493,12 @@
                     MTO Plan aktif hull ini belum punya item. Lengkapi MTO Plan dulu.
                 </div>
 
+                {{-- Belum ada panel untuk jenis kapal hull ini --}}
+                <div x-show="projectId && !memuat && actual && adaMaterial && !adaPanel" x-cloak
+                    class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                    Belum ada panel untuk jenis kapal hull ini. Atur jenis kapalnya di master Panel dulu.
+                </div>
+
                 {{-- Total Breakdown melebihi Actual (per jenis + material) --}}
                 <div x-show="overTotal > 0" x-cloak
                     class="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700">
@@ -627,7 +633,8 @@
                                         </select>
                                     </div>
 
-                                    {{-- Panel (option di-render server sekali, bukan x-for per baris) --}}
+                                    {{-- Panel (option di-render server sekali, bukan x-for per baris);
+                                         hanya panel untuk jenis kapal hull ini yang tampil --}}
                                     <div class="col-span-6 md:col-span-2">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Panel</label>
@@ -637,7 +644,8 @@
                                             <option value="">Pilih panel</option>
                                             @foreach ($panels as $p)
                                                 <option value="{{ $p->id }}"
-                                                    :disabled="panelDipakai(row, '{{ $p->id }}')">
+                                                    :hidden="!panelOk['{{ $p->id }}']"
+                                                    :disabled="!panelOk['{{ $p->id }}'] || panelDipakai(row, '{{ $p->id }}')">
                                                     {{ $p->nama_panel }}</option>
                                             @endforeach
                                         </select>
@@ -793,6 +801,8 @@
                 matJenis: {},
                 // Nomor Rev MTO Plan aktif yang diikuti Breakdown
                 actualRev: null,
+                // {panel_id: true} panel untuk jenis kapal hull yang dipilih
+                panelOk: {},
                 poolCache: {},
                 totals: {},
                 overList: [],
@@ -808,6 +818,11 @@
                 // Ada minimal satu material di MTO Plan aktif
                 get adaMaterial() {
                     return Object.keys(this.matJenis).length > 0;
+                },
+
+                // Ada minimal satu panel untuk jenis kapal hull ini
+                get adaPanel() {
+                    return Object.keys(this.panelOk).length > 0;
                 },
 
                 // Kunci batas qty: jenis + material
@@ -976,16 +991,18 @@
                     this.actualJM = {};
                     this.matJenis = {};
                     this.actualRev = null;
+                    this.panelOk = {};
                     this.poolCache = {};
                     this.hitung();
                 },
 
-                // Material/jenis yang tidak ada di Actual aktif dikosongkan supaya tidak lolos tanpa sadar
+                // Material/jenis yang tidak ada di Actual aktif, dan panel yang tidak sesuai jenis kapal, dikosongkan supaya tidak lolos tanpa sadar
                 rapikanBaris() {
                     this.rows.forEach(r => {
                         if (r.material_id && this.matJenis[r.material_id] === undefined) r.material_id = '';
                         if (r.material_id) this.autoJenis(r);
                         else r.jenis_mto_id = '';
+                        if (r.panel_id && !this.panelOk[r.panel_id]) r.panel_id = '';
                     });
                 },
 
@@ -1013,6 +1030,7 @@
                         this.nextRev = d.next_rev;
                         this.actual = d.actual ?? null;
                         this.actualRev = d.actual_rev ?? null;
+                        this.panelOk = Object.fromEntries((d.panel_ids ?? []).map(id => [id, true]));
                         this.poolCache = {};
                         this.hitungActual();
                         if (!this.copyId || !this.revList.some(r => r.id === this.copyId)) {
@@ -1084,12 +1102,28 @@
                             }
                         });
 
-                        this.setRows([...gabung.values()]);
+                        // Panel yang tidak sesuai jenis kapal dikosongkan, qty dan barisnya tetap disalin
+                        let tanpaPanel = 0;
+                        const baris = [...gabung.values()];
+                        baris.forEach(r => {
+                            if (r.panel_id && !this.panelOk[r.panel_id]) {
+                                r.panel_id = '';
+                                tanpaPanel++;
+                            }
+                        });
 
+                        this.setRows(baris);
+
+                        const pesan = [];
                         if (lewat) {
-                            this.formError = lewat +
-                                ' item tidak disalin karena materialnya tidak ada di MTO Plan aktif.';
+                            pesan.push(lewat +
+                                ' item tidak disalin karena materialnya tidak ada di MTO Plan aktif.');
                         }
+                        if (tanpaPanel) {
+                            pesan.push(tanpaPanel +
+                                ' baris perlu dipilih ulang panelnya karena panel lamanya tidak sesuai jenis kapal hull ini.');
+                        }
+                        this.formError = pesan.join(' ');
                     } catch (e) {
                         if (tok === this.tok) this.formError = 'Gagal memuat item revisi. Coba lagi.';
                     } finally {
