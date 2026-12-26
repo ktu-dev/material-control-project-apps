@@ -7,95 +7,46 @@
         // Tampilkan qty tanpa nol di belakang koma: 34,000 -> 34 ; 0,500 -> 0,5
         $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, ',', '.'), '0'), ',');
 
-        // $items berupa paginator kalau ada revisi, collection kosong kalau tidak
-        $itemRows = method_exists($items, 'getCollection') ? $items->getCollection() : $items;
-        // Satu kelompok saja; jenis MTO ditampilkan sebagai kolom di tiap item
-        $grouped = $itemRows->isEmpty() ? collect() : collect(['Item Breakdown' => $itemRows]);
-
         // Data untuk modal revisi baru
         $materialList = $materialOptions
             ->map(fn($m) => ['id' => (string) $m->id, 'code' => $m->item_code, 'desc' => $m->deskripsi])
             ->values();
         $panelList = $panels->map(fn($p) => ['id' => (string) $p->id, 'nama' => $p->nama_panel])->values();
-        $jenisList = $jenisMtos->map(fn($j) => ['id' => (string) $j->id, 'nama' => $j->nama_jenis_mto])->values();
         $oldItems = old('items_json') ? (json_decode(old('items_json'), true) ?: null) : null;
 
-        // Belum ada revisi = "Buat Revisi", sudah ada = "Revisi Baru"
-        $adaRevisi = $revisions->isNotEmpty();
-        $labelBuat = $adaRevisi ? 'Tambah Revisi' : 'Buat MTO';
+        $labelBuat = $jenisTabs->isNotEmpty() ? 'Tambah MTO / Revisi' : 'Buat MTO';
+        // Pilihan jenis di filter: yang sudah ada di hull ini paling atas, beserta Rev aktifnya
+        $jenisHull = $jenisTabs->keyBy('id');
+        $jenisPilihan = $jenisMtos
+            ->map(fn($j) => [
+                'id' => (string) $j->id,
+                'nama' => $j->nama_jenis_mto,
+                'info' => !$jenisHull->has($j->id)
+                    ? ''
+                    : ($jenisHull[$j->id]->aktif === null ? 'belum aktif' : 'Rev ' . $jenisHull[$j->id]->aktif . ' aktif'),
+            ])
+            ->sortBy(fn($j) => $j['info'] === '' ? 1 : 0)
+            ->values();
+        // Nama jenis MTO yang sedang dibuka
+        $namaJenis = $jenisId ? $jenisMtos->firstWhere('id', $jenisId)?->nama_jenis_mto : 'Tanpa jenis';
 
-        $ctl =
-            'h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400';
-        $cell = 'min-w-[7.5rem] flex-1';
+        $ctl = 'h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm';
+        $dis = 'disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400';
 
-        // Select di dalam modal
-        $mctl =
-            'block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400';
         $lbl = 'mb-1 block text-xs font-semibold uppercase tracking-wider text-slate-500';
 
-        $qs = fn(array $extra = []) => http_build_query(
-            array_filter(
-                [
-                    'lokasi' => $lokasiId,
-                    'project' => $project?->id,
-                    'revision' => $revision?->id,
-                    'jenis' => $jenisId,
-                ] + $extra,
-            ),
-        );
+        $base = array_filter(['lokasi' => $lokasiId, 'project' => $project?->id, 'jenis' => $jenisId]);
     @endphp
-
-    {{-- Filter: HP tersusun ke bawah (1 kolom), web tetap satu baris --}}
-    <style>
-        .mto-filter {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 0.5rem;
-        }
-
-        .mto-filter>div,
-        .mto-filter>a {
-            flex: 1 1 0%;
-            min-width: 7.5rem;
-        }
-
-        .mto-filter select,
-        .mto-filter>a {
-            height: 2.25rem;
-            box-sizing: border-box;
-        }
-
-        @media (max-width: 639px) {
-            .mto-filter {
-                flex-direction: column;
-                align-items: stretch;
-                flex-wrap: nowrap;
-            }
-
-            .mto-filter>div,
-            .mto-filter>a {
-                flex: none;
-                width: 100%;
-                min-width: 0;
-            }
-
-            .mto-filter select {
-                width: 100%;
-                min-width: 0;
-            }
-        }
-    </style>
 
     <div x-data="mtoModal({
         openOnLoad: {{ $oldItems !== null || $errors->any() ? 'true' : 'false' }},
         old: @js($oldItems),
         materials: @js($materialList),
         panels: @js($panelList),
-        jenisList: @js($jenisList),
+        jenisNama: @js((object) $jenisMtos->pluck('nama_jenis_mto', 'id')->all()),
         lokasiId: @js($lokasiId),
         projectId: @js(old('project_id', $project?->id)),
-        jenisId: @js($jenisId),
+        jenisId: @js((string) old('jenis_mto_id', $jenisId)),
         projectOptions: @js($projectOptions),
         urlModal: @js(url('/mto/modal')),
         urlItems: @js(url('/mto/revisions')),
@@ -106,83 +57,97 @@
 
         {{-- Header --}}
         <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div class="min-w-0">
-                <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">MTO Breakdown</h1>
-                <p class="mt-1 text-sm text-slate-500">Material Take Off per project, dikelola dalam revisi.</p>
-            </div>
-            <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-                @if (auth()->user()->role === 'superadmin')
-                    <button type="button" onclick="document.getElementById('approvalModal').showModal()"
-                        class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
-                        <i class="bi bi-check2-square"></i> Approval
-                        @if ($pendingCount)
-                            <span class="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{{ $pendingCount }}</span>
-                        @endif
-                    </button>
-                @endif
+            <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">MTO Breakdown</h1>
 
-                <button type="button" @click="openCreate()"
-                    class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
-                    <i class="bi bi-plus-lg"></i> {{ $labelBuat }}
-                </button>
-
+            {{-- Sama seperti Berita Acara. HP: dua kolom, web: satu baris --}}
+            <div class="grid grid-cols-2 gap-2 sm:flex">
                 @if ($revision)
-                    <a href="{{ url('/mto/revisions/' . $revision->id . '/print' . ($jenisId ? '?jenis=' . $jenisId : '')) }}"
-                        target="_blank"
-                        class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
+                    <a href="{{ url('/mto/revisions/' . $revision->id . '/print') }}" target="_blank"
+                        class="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
                         <i class="bi bi-printer"></i> Print
                     </a>
                 @endif
+
+                {{-- Log Activity: siapa membuat / mengubah / mengaktifkan MTO Breakdown --}}
+                @include('log-activity._tombol', ['modul' => 'MTO Breakdown'])
+
+                <button type="button" @click="openCreate()"
+                    class="{{ $revision ? 'col-span-2' : '' }} inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-700">
+                    <i class="bi bi-plus-lg"></i> {{ $labelBuat }}
+                </button>
             </div>
         </div>
 
-        {{-- Filter berurutan: Lokasi -> Hull -> Jenis MTO -> Reset --}}
-        <form method="GET" action="{{ url('/mto/breakdown') }}" class="mto-filter mb-4">
-            <div class="{{ $cell }}">
-                <select name="lokasi" aria-label="Lokasi"
-                    onchange="this.form.project.value=''; this.form.jenis.value=''; this.form.submit()"
-                    class="{{ $ctl }}">
-                    <option value="">Pilih lokasi</option>
-                    @foreach ($lokasis as $l)
-                        <option value="{{ $l->id }}" @selected($l->id === $lokasiId)>{{ $l->nama_lokasi }}</option>
-                    @endforeach
-                </select>
-            </div>
+        {{-- Filter: Lokasi, Hull, Jenis MTO --}}
+        <form method="GET" action="{{ url('/mto/breakdown') }}" class="mb-3 grid grid-cols-2 gap-2 sm:max-w-3xl sm:grid-cols-3">
+            <select name="lokasi" aria-label="Lokasi" class="{{ $ctl }} col-span-2 sm:col-span-1"
+                onchange="this.form.project.value=''; this.form.jenis.value=''; this.form.submit()">
+                <option value="">Pilih lokasi</option>
+                @foreach ($lokasis as $l)
+                    <option value="{{ $l->id }}" @selected($l->id === $lokasiId)>{{ $l->nama_lokasi }}</option>
+                @endforeach
+            </select>
 
-            <div class="{{ $cell }}">
-                <select name="project" aria-label="Hull" @disabled(!$lokasiId)
-                    onchange="this.form.jenis.value=''; this.form.submit()" class="{{ $ctl }}">
-                    <option value="">
-                        {{ $lokasiId ? ($projects->isEmpty() ? 'Tidak ada hull' : 'Pilih hull') : 'Pilih lokasi dulu' }}
-                    </option>
-                    @if ($lokasiId)
-                        @foreach ($projects as $p)
-                            <option value="{{ $p->id }}" @selected($project && $p->id === $project->id)>
-                                Hull {{ $p->hull_no }} ({{ $p->ukuran_kapal }} Ft)</option>
-                        @endforeach
-                    @endif
-                </select>
-            </div>
-
-            <div class="{{ $cell }}">
-                <select name="jenis" aria-label="Jenis MTO" @disabled(!$project) onchange="this.form.submit()"
-                    class="{{ $ctl }}">
-                    <option value="">{{ $project ? 'Semua jenis MTO' : 'Pilih hull dulu' }}</option>
-                    @foreach ($jenisMtos as $j)
-                        <option value="{{ $j->id }}" @selected($j->id === $jenisId)>{{ $j->nama_jenis_mto }}
+            <select name="project" aria-label="Hull" class="{{ $ctl }} {{ $dis }}"
+                @disabled(!$lokasiId) onchange="this.form.jenis.value=''; this.form.submit()">
+                <option value="">
+                    {{ $lokasiId ? ($projects->isEmpty() ? 'Tidak ada hull' : 'Pilih hull') : 'Pilih lokasi dulu' }}
+                </option>
+                @if ($lokasiId)
+                    @foreach ($projects as $p)
+                        <option value="{{ $p->id }}" @selected($project && $p->id === $project->id)>
+                            Hull {{ $p->hull_no }} ({{ $p->ukuran_kapal }} Ft)
                         </option>
                     @endforeach
-                </select>
-            </div>
+                @endif
+            </select>
 
-            <a href="{{ url('/mto/breakdown') }}"
-                class="{{ $cell }} inline-flex h-9 items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors {{ $lokasiId ? 'border-red-200 text-red-600 hover:bg-red-50' : 'border-slate-300 text-slate-500 hover:bg-slate-100' }}">
-                Reset
-            </a>
-
-            <noscript><button type="submit"
-                    class="h-9 rounded-md bg-slate-900 px-3 text-xs text-white">OK</button></noscript>
+            <select name="jenis" aria-label="Jenis MTO" class="{{ $ctl }} {{ $dis }}"
+                @disabled(!$project) onchange="this.form.submit()">
+                <option value="">{{ $project ? 'Pilih jenis MTO' : 'Pilih hull dulu' }}</option>
+                @foreach ($jenisPilihan as $j)
+                    <option value="{{ $j['id'] }}" @selected((int) $j['id'] === $jenisId)>{{ $j['nama'] }}</option>
+                @endforeach
+            </select>
         </form>
+
+        {{-- Satu baris: jenis MTO di kiri (2 sampai 6 jenis; lebih dari itu lewat dropdown di atas), revisi di kanan --}}
+        @php $tampilTab = $jenisTabs->count() > 1 && $jenisTabs->count() <= 6; @endphp
+        @if ($project && ($revision || $tampilTab))
+            <div class="mb-3 flex flex-col gap-x-6 border-b border-slate-200 sm:flex-row sm:items-center sm:justify-between">
+                @if ($tampilTab)
+                    <div class="flex min-w-0 gap-4 overflow-x-auto overflow-y-hidden"
+                        x-init="$el.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })">
+                        @foreach ($jenisTabs as $t)
+                            @php $dipilih = $t->id === $jenisId; @endphp
+                            <a href="{{ url('/mto/breakdown') . '?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'project' => $project->id, 'jenis' => $t->id, 'revision' => $t->buka])) }}"
+                                @if ($dipilih) aria-current="page" @endif
+                                title="{{ $t->aktif === null ? 'Belum ada revisi aktif' : 'Rev ' . $t->aktif . ' aktif' }}"
+                                class="shrink-0 whitespace-nowrap border-b-2 px-1 py-2 text-base {{ $dipilih ? 'border-brand-700 font-semibold text-brand-700' : 'border-transparent font-medium text-slate-700 hover:text-slate-900' }}">
+                                {{ $t->nama }}
+                                @if ($t->aktif === null)
+                                    <span class="text-[11px] font-normal text-amber-700">belum aktif</span>
+                                @endif
+                            </a>
+                        @endforeach
+                    </div>
+                @endif
+
+                @if ($revision)
+                    <div class="flex items-center gap-1.5 overflow-x-auto py-1.5 sm:max-w-[50%] sm:shrink-0"
+                        x-init="$el.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })">
+                        <span class="shrink-0 text-sm text-slate-600">Revisi</span>
+                        @foreach ($revisions as $rev)
+                            <a href="{{ url('/mto/breakdown') . '?' . http_build_query($base + ['revision' => $rev->id]) }}"
+                                @if ($rev->id === $revision->id) aria-current="page" @endif
+                                class="shrink-0 rounded-md border px-3 py-1.5 text-sm font-medium {{ $rev->id === $revision->id ? 'border-brand-700 bg-brand-700 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50' }}">
+                                Rev {{ $rev->revisi }}{{ $rev->is_active ? ' · Aktif' : '' }}
+                            </a>
+                        @endforeach
+                    </div>
+                @endif
+            </div>
+        @endif
 
         @if (!$project)
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
@@ -199,108 +164,53 @@
         @else
             @if ($revisions->isEmpty())
                 <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
-                    <p class="text-sm text-slate-500">Project ini belum punya revisi MTO Breakdown.</p>
+                    <p class="text-sm text-slate-500">Hull {{ $project->hull_no }} belum punya MTO
+                        Breakdown{{ $jenisId ? ' ' . $namaJenis : '' }}.</p>
                     <button type="button" @click="openCreate()"
                         class="mt-2 text-sm font-medium text-brand-700 hover:underline">Buat MTO Breakdown</button>
                 </div>
             @else
-                {{-- Daftar revisi --}}
-                <div class="mb-4 flex gap-2 overflow-x-auto pb-1">
-                    @foreach ($revisions as $rev)
-                        @php $selected = $revision && $rev->id === $revision->id; @endphp
-                        <a href="{{ url('/mto/breakdown') . '?' . $qs(['revision' => $rev->id]) }}"
-                            class="inline-flex shrink-0 items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors
-                                {{ $selected ? 'border-brand-700 bg-brand-700 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50' }}">
-                            Rev {{ $rev->revisi }}
-                            @if ($rev->is_active)
-                                <span
-                                    class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase {{ $selected ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700' }}">Aktif</span>
-                            @endif
-                        </a>
-                    @endforeach
-                </div>
-
                 @if ($revision)
-                    {{-- Kartu info revisi --}}
-                    <div class="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                        <div class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                            <div class="min-w-0">
-                                <p class="text-base font-semibold text-slate-900">
-                                    Hull {{ $project->hull_no }} &middot; MTO Breakdown Rev {{ $revision->revisi }}
-                                </p>
-                                <p class="mt-0.5 text-sm text-slate-500">
-                                    {{ $revision->items_count }} item
-                                    @if ($revision->tanggal_revisi)
-                                        &middot; {{ $revision->tanggal_revisi->format('d M Y') }}
-                                    @endif
-                                    &middot;
-                                    @if ($revision->is_active)
-                                        <span class="font-medium text-emerald-600">Revisi aktif</span>
-                                    @else
-                                        <span class="text-slate-400">Tidak aktif</span>
-                                    @endif
-                                </p>
-
-                                {{-- Tanda: Breakdown mengikuti MTO Plan yang aktif --}}
-                                @if (!is_null($actualAktifRev))
-                                    <p
-                                        class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700">
-                                        <i class="bi bi-link-45deg"></i>
-                                        Mengikuti MTO Plan Rev {{ $actualAktifRev }} (aktif)
-                                    </p>
-                                @else
-                                    <p
-                                        class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
-                                        <i class="bi bi-exclamation-triangle"></i>
-                                        Belum ada MTO Plan aktif
-                                    </p>
-                                @endif
-                            </div>
-
-                            <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
-                                @if (in_array($revision->id, $pendingRevIds))
-                                    <span
-                                        class="rounded bg-amber-100 px-2 py-1 text-center text-xs font-semibold text-amber-800">Menunggu
-                                        approval</span>
-                                @endif
-
-                                @if (auth()->user()->role === 'project')
-                                    <a href="{{ url('/mto/revisions/' . $revision->id . '/edit') }}"
-                                        class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 sm:w-auto">
-                                        <i class="bi bi-pencil-square"></i> Edit
-                                    </a>
-                                @endif
-
-                                @unless ($revision->is_active)
-                                    <form method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
-                                        onsubmit="return confirm('Jadikan Rev {{ $revision->revisi }} sebagai revisi aktif? Summary dan Breakdown akan memakai revisi ini.')">
-                                        @csrf
-                                        <button type="submit"
-                                            class="w-full rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100 sm:w-auto">
-                                            <i class="bi bi-check2-circle"></i> Aktifkan
-                                        </button>
-                                    </form>
-                                @endunless
-                            </div>
-                        </div>
-
-                        <p class="border-t border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-500">
-                            Perubahan pada revisi yang sudah disimpan harus disetujui superadmin. Atau klik
-                            <strong>Revisi Baru</strong> untuk membuat revisi berikutnya, item revisi sebelumnya otomatis
-                            tersalin.
-                        </p>
+                    {{-- Tanda: Breakdown mengikuti MTO Plan yang aktif --}}
+                    <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                        @if (!is_null($actualAktifRev))
+                            <span
+                                class="inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700">
+                                <i class="bi bi-link-45deg"></i>
+                                Mengikuti MTO Plan {{ $namaJenis }} Rev {{ $actualAktifRev }} (aktif)
+                            </span>
+                        @else
+                            <span
+                                class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+                                <i class="bi bi-exclamation-triangle"></i>
+                                Belum ada MTO Plan {{ $namaJenis }} yang aktif
+                            </span>
+                        @endif
+                        <span class="text-slate-500">
+                            {{ $revision->items_count }} item
+                            @if ($revision->tanggal_revisi)
+                                &middot; {{ $revision->tanggal_revisi->format('d M Y') }}
+                            @endif
+                        </span>
                     </div>
 
-                    {{-- Peringatan permanen: tetap ada sampai ada revisi yang totalnya sesuai Qty Plan (per jenis + material) --}}
+                    {{-- Peringatan permanen: tetap ada sampai ada revisi yang totalnya sesuai Qty Plan (per material) --}}
                     @if ($selisihTotal > 0)
                         <div class="mb-4 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-700">
                             <ul class="space-y-0.5">
                                 @foreach ($selisihMto as $s)
+                                    @php $ba = $baMaterial[$s['material_id']] ?? null; @endphp
                                     <li>
                                         <i class="bi bi-exclamation-triangle"></i>
                                         <span class="font-semibold">{{ $s['desc'] }}</span>
-                                        ({{ $s['jenis'] }})
                                         tidak sesuai dengan Qty Plan, silakan revisi
+                                        @if ($ba)
+                                            &middot;
+                                            <a href="{{ $ba['url'] }}" class="font-semibold underline">
+                                                Sudah ada {{ $ba['jumlah'] > 1 ? $ba['jumlah'] . ' ' : '' }}BA
+                                                ({{ $ba['status'] }})
+                                                , lihat BA</a>
+                                        @endif
                                     </li>
                                 @endforeach
                             </ul>
@@ -310,39 +220,105 @@
                         </div>
                     @endif
 
-                    {{-- Cari --}}
-                    <form method="GET" action="{{ url('/mto/breakdown') }}" class="mb-4 w-full sm:max-w-sm">
-                        @foreach (array_filter(['lokasi' => $lokasiId, 'project' => $project->id, 'revision' => $revision->id, 'jenis' => $jenisId]) as $name => $value)
-                            <input type="hidden" name="{{ $name }}" value="{{ $value }}">
-                        @endforeach
-                        <div class="relative">
-                            <i class="bi bi-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
-                            <input type="text" name="q" value="{{ request('q') }}"
-                                placeholder="Cari item code / material"
-                                class="block w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
+                    {{-- Material yang sudah punya BA (selain yang sudah ditandai di peringatan merah); klik -> halaman BA --}}
+                    @if ($baLainnya)
+                        <div class="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+                            <p class="font-semibold">Material yang sudah ada BA ({{ count($baLainnya) }})</p>
+                            <ul class="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
+                                @foreach ($baLainnya as $ba)
+                                    <li>
+                                        <a href="{{ $ba['url'] }}" class="hover:underline">
+                                            <i class="bi bi-file-earmark-pdf"></i>
+                                            <span class="font-semibold">{{ $ba['desc'] }}</span>
+                                            sudah ada {{ $ba['jumlah'] > 1 ? $ba['jumlah'] . ' ' : '' }}BA
+                                            ({{ $ba['status'] }})
+                                            &middot;
+                                            <span class="underline">lihat BA</span>
+                                        </a>
+                                    </li>
+                                @endforeach
+                            </ul>
                         </div>
-                    </form>
+                    @endif
+
+                    <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <form method="GET" action="{{ url('/mto/breakdown') }}" class="w-full sm:max-w-sm">
+                            @foreach ($base + ['revision' => $revision->id] as $name => $value)
+                                <input type="hidden" name="{{ $name }}" value="{{ $value }}">
+                            @endforeach
+                            <input type="text" name="q" value="{{ request('q') }}"
+                                placeholder="Cari item code / material" class="{{ $ctl }}">
+                        </form>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                        @if ($revision->jenis_mto_id && in_array(auth()->user()->role, ['project', 'superadmin'], true))
+                            <a href="{{ url('/mto/revisions/' . $revision->id . '/edit') }}"
+                                class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100">
+                                <i class="bi bi-pencil-square"></i> Edit / Tambah Material
+                            </a>
+                        @endif
+
+                        @unless ($revision->is_active)
+                            <button type="button" onclick="document.getElementById('aktifkanDialog').showModal()"
+                                class="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-100">
+                                <i class="bi bi-check2-circle"></i> Aktifkan
+                            </button>
+
+                            {{-- Konfirmasi aktifkan revisi: hanya bisa ditutup lewat tombol Batal / Ya, aktifkan --}}
+                            <dialog id="aktifkanDialog" closedby="none" oncancel="event.preventDefault()"
+                                onkeydown="if (event.key === 'Escape') event.preventDefault()"
+                                class="rounded-xl p-0 shadow-xl backdrop:bg-black/40"
+                                style="border:0; position:fixed; top:50%; left:50%; margin:0; transform:translate(-50%,-50%); width:calc(100% - 2rem); max-width:24rem;">
+                                <form method="POST"
+                                    action="{{ url('/mto/revisions/' . $revision->id . '/activate') }}"
+                                    onsubmit="this.querySelector('[type=submit]').disabled = true"
+                                    class="p-5 text-center">
+                                    @csrf
+                                    <div class="mx-auto grid place-items-center rounded-full bg-emerald-50 text-emerald-700"
+                                        style="width:3rem; height:3rem; font-size:1.5rem;">
+                                        <i class="bi bi-check2-circle"></i>
+                                    </div>
+                                    <h3 class="mt-3 text-base font-semibold text-slate-900">Aktifkan MTO Breakdown
+                                        {{ $namaJenis }} Rev
+                                        {{ $revision->revisi }}?</h3>
+                                    <p class="mt-1 text-sm text-slate-500">
+                                        @if ($revisions->contains('is_active', true))
+                                            Rev {{ $revisions->firstWhere('is_active', true)->revisi }} yang sekarang
+                                            aktif akan digantikan.
+                                        @endif
+                                        Halaman Breakdown akan memakai revisi ini. Jenis MTO lain tidak berubah.
+                                    </p>
+                                    <div class="mt-5 grid grid-cols-2 gap-2">
+                                        <button type="button" onclick="this.closest('dialog').close()"
+                                            class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+                                            Batal
+                                        </button>
+                                        <button type="submit"
+                                            class="rounded-lg px-4 py-2.5 text-sm font-semibold text-white"
+                                            style="background:#047857;">
+                                            Ya, aktifkan
+                                        </button>
+                                    </div>
+                                </form>
+                            </dialog>
+                        @endunless
+                        </div>
+                    </div>
 
                     @if (request('q'))
                         <p class="mb-3 text-xs text-slate-500">
                             {{ $items->total() }} item ditemukan &middot;
-                            <a href="{{ url('/mto/breakdown') . '?' . $qs() }}"
+                            <a href="{{ url('/mto/breakdown') . '?' . http_build_query($base + ['revision' => $revision->id]) }}"
                                 class="text-brand-700 hover:underline">Reset</a>
                         </p>
                     @endif
 
                     {{-- Item (per halaman) --}}
-                    @forelse ($grouped as $jenisName => $group)
+                    @if ($items->count())
                         <div class="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-                            <div
-                                class="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-                                <h3 class="text-sm font-semibold text-slate-800">{{ $jenisName }}</h3>
-                                <span class="text-xs text-slate-500">{{ $group->count() }} item</span>
-                            </div>
-
                             {{-- HP: kartu --}}
                             <ul class="divide-y divide-slate-100 md:hidden">
-                                @foreach ($group as $item)
+                                @foreach ($items as $item)
                                     <li class="flex items-start justify-between gap-3 p-4">
                                         <div class="min-w-0">
                                             <p class="text-xs font-semibold text-slate-500">
@@ -350,8 +326,7 @@
                                             <p class="mt-0.5 break-words text-sm font-medium text-slate-900">
                                                 {{ $item->material->deskripsi }}</p>
                                             <p class="mt-1 text-xs text-slate-500">
-                                                Jenis: {{ $item->jenisMto?->nama_jenis_mto ?? 'Tanpa jenis' }}
-                                                &middot; Panel: {{ $item->panel?->nama_panel ?? 'Tanpa panel' }}</p>
+                                                Panel: {{ $item->panel?->nama_panel ?? 'Tanpa panel' }}</p>
                                         </div>
                                         <p class="shrink-0 text-sm font-semibold text-slate-900">
                                             {{ $fmt($item->qty_mto) }}</p>
@@ -362,23 +337,20 @@
                             {{-- Tablet/desktop: tabel --}}
                             <div class="hidden overflow-x-auto md:block">
                                 <table class="min-w-full divide-y divide-slate-200 text-sm">
-                                    <thead class="text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    <thead class="bg-slate-50 text-left text-xs font-semibold uppercase text-slate-500">
                                         <tr>
                                             <th class="px-4 py-2.5">Item Code</th>
                                             <th class="px-4 py-2.5">Material</th>
-                                            <th class="px-4 py-2.5">Jenis MTO</th>
                                             <th class="px-4 py-2.5">Panel</th>
-                                            <th class="px-4 py-2.5 text-right">Qty MTO</th>
+                                            <th class="px-4 py-2.5 text-right">Qty</th>
                                         </tr>
                                     </thead>
                                     <tbody class="divide-y divide-slate-100">
-                                        @foreach ($group as $item)
+                                        @foreach ($items as $item)
                                             <tr class="hover:bg-slate-50">
                                                 <td class="whitespace-nowrap px-4 py-2.5 font-medium text-slate-900">
                                                     {{ $item->material->item_code }}</td>
                                                 <td class="px-4 py-2.5">{{ $item->material->deskripsi }}</td>
-                                                <td class="whitespace-nowrap px-4 py-2.5 text-slate-600">
-                                                    {{ $item->jenisMto?->nama_jenis_mto ?? 'Tanpa jenis' }}</td>
                                                 <td class="px-4 py-2.5 text-slate-600">
                                                     {{ $item->panel?->nama_panel ?? 'Tanpa panel' }}</td>
                                                 <td
@@ -390,18 +362,16 @@
                                 </table>
                             </div>
                         </div>
-                    @empty
+                    @else
                         <div
                             class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-400">
                             @if (request('q'))
                                 Tidak ada item yang cocok.
-                            @elseif ($jenisId)
-                                Belum ada item di jenis ini.
                             @else
                                 Belum ada item MTO di revisi ini.
                             @endif
                         </div>
-                    @endforelse
+                    @endif
 
                     <div class="mt-4">{{ $items->links() }}</div>
                 @endif
@@ -410,19 +380,20 @@
 
         {{-- ================= Modal revisi ================= --}}
         <x-modal show="openRev" size="5xl">
-            <x-slot:title>{{ $adaRevisi ? 'Revisi Breakdown Baru' : 'Buat Revisi Breakdown' }}</x-slot:title>
+            <x-slot:title>{{ 'Tambah MTO Breakdown' }}</x-slot:title>
 
             <form method="POST" action="{{ url('/mto/revisions') }}" @submit="beforeSubmit($event)" class="space-y-4">
                 @csrf
                 <input type="hidden" name="project_id" :value="projectId">
+                <input type="hidden" name="jenis_mto_id" :value="jenisPilih">
                 <input type="hidden" name="items_json" x-ref="itemsJson">
 
-                {{-- Lokasi -> Hull (berurutan) --}}
-                <div class="grid gap-2 sm:grid-cols-2 md:max-w-xl">
+                {{-- Lokasi -> Hull -> MTO Plan. Jenis MTO dan material ikut dari Plan-nya --}}
+                <div class="grid gap-2 sm:grid-cols-3">
                     <div>
                         <label class="{{ $lbl }}">Lokasi</label>
                         <select x-model="lokasiId" @change="pilihLokasi()" aria-label="Lokasi"
-                            class="{{ $mctl }}">
+                            class="{{ $ctl }} {{ $dis }}">
                             <option value="">Pilih lokasi</option>
                             @foreach ($lokasis as $l)
                                 <option value="{{ $l->id }}">{{ $l->nama_lokasi }}</option>
@@ -433,105 +404,97 @@
                     <div>
                         <label class="{{ $lbl }}">Hull</label>
                         <select x-model="projectId" @change="pilihHull()" :disabled="!lokasiId" aria-label="Hull"
-                            class="{{ $mctl }}">
+                            class="{{ $ctl }} {{ $dis }}">
                             <option value="" x-text="lokasiId ? 'Pilih hull' : 'Pilih lokasi dulu'"></option>
                             <template x-for="p in hullOptions" :key="p.id">
                                 <option :value="p.id" x-text="p.label" :selected="projectId === p.id"></option>
                             </template>
                         </select>
                     </div>
+
+                    <div>
+                        <label class="{{ $lbl }}">MTO Plan</label>
+                        <select x-model="jenisPilih" @change="pilihJenis()" :disabled="!projectId || !adaPlan"
+                            aria-label="MTO Plan" class="{{ $ctl }} {{ $dis }}">
+                            <option value="" x-text="projectId ? 'Pilih MTO Plan' : 'Pilih hull dulu'"></option>
+                            <template x-for="p in daftarPlan" :key="p.id">
+                                <option :value="p.id" x-text="p.nama" :selected="jenisPilih === p.id"></option>
+                            </template>
+                        </select>
+                    </div>
                 </div>
 
-                <p x-show="projectId && !memuat" x-cloak class="text-sm text-slate-500">
-                    Disimpan sebagai <strong class="text-slate-700">Rev <span x-text="nextRev"></span></strong>
+                <p x-show="siap" x-cloak class="text-sm text-slate-500">
+                    Disimpan sebagai <strong class="text-slate-700">MTO Breakdown <span x-text="namaJenis"></span> Rev
+                        <span x-text="nextRev"></span></strong>
                     &middot; {{ now()->format('d M Y') }}
                 </p>
                 <p x-show="memuat" x-cloak class="text-sm text-slate-400">Memuat data...</p>
-
-                {{-- Tanda: Breakdown mengikuti MTO Plan yang aktif --}}
-                <div x-show="projectId && !memuat && actual" x-cloak
-                    class="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-800">
-                    <p class="font-semibold">
-                        <i class="bi bi-link-45deg"></i>
-                        Mengikuti MTO Plan Rev <span x-text="actualRev"></span> (aktif)
-                    </p>
-                    <p class="mt-0.5 text-xs text-sky-700">
-                        Pilihan material, jenis MTO, dan batas qty (per jenis + material) mengikuti Plan ini. Mau
-                        mengikuti Rev lain? Aktifkan dulu revisinya di
-                        <a
-                            :href="urlActual +
-                                '?project=' + projectId" class="font-semibold underline">halaman MTO
-                            Plan</a>.
-                    </p>
-                </div>
 
                 {{-- Error server --}}
                 @if ($errors->any())
                     <div class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                         <ul class="list-inside list-disc space-y-0.5">
                             @foreach ($errors->unique() as $error)
-<li>{{ $error }}</li>
-@endforeach
+                                <li>{{ $error }}</li>
+                            @endforeach
                         </ul>
                     </div>
                 @endif
 
-                <p x-show="!projectId" x-cloak class="text-sm text-slate-500">
-                    Pilih lokasi dan hull untuk mulai mengisi item. Di tiap baris pilih material (sesuai yang ada di
-                    Plan), jenis MTO, dan panel.
+                <p x-show="!projectId || (hull && adaPlan && !jenisPilih)" x-cloak class="text-sm text-slate-500">
+                    Pilih hull dan MTO Plan untuk mulai mengisi item.
                 </p>
 
-                {{-- Hull belum punya Actual --}}
-                <div x-show="projectId && !memuat && !actual" x-cloak
+                {{-- Hull belum punya MTO Plan aktif --}}
+                <div x-show="projectId && hull && !memuat && !adaPlan" x-cloak
                     class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-                    Hull ini belum punya MTO Plan aktif. Isi MTO Plan dulu sebelum membuat Breakdown.
+                    Hull ini belum punya MTO Plan yang aktif. Isi <a :href="urlPlan" class="font-semibold underline">MTO
+                        Plan</a> dulu.
                 </div>
 
-                {{-- Actual aktif ada, tapi belum ada item --}}
-                <div x-show="projectId && !memuat && actual && !adaMaterial" x-cloak
+                <div x-show="siap && actual && !adaMaterial" x-cloak
                     class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-                    MTO Plan aktif hull ini belum punya item. Lengkapi MTO Plan dulu.
+                    MTO Plan ini belum punya material. Lengkapi MTO Plan dulu.
                 </div>
 
                 {{-- Belum ada panel untuk jenis kapal hull ini --}}
-                <div x-show="projectId && !memuat && actual && adaMaterial && !adaPanel" x-cloak
+                <div x-show="siap && actual && adaMaterial && !adaPanel" x-cloak
                     class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
                     Belum ada panel untuk jenis kapal hull ini. Atur jenis kapalnya di master Panel dulu.
                 </div>
 
-                {{-- Total Breakdown melebihi Actual (per jenis + material) --}}
+                {{-- Total Breakdown melebihi Plan (per material) --}}
                 <div x-show="overTotal > 0" x-cloak
                     class="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700">
-                    <p class="font-semibold" x-text="overTotal + ' baris(
-                                    jenis + material) melebihi Qty Plan: '">
-                    </p>
+                    <p class="font-semibold"><span x-text="overTotal"></span> baris melebihi Qty Plan:</p>
                     <template x-for="o in overList" :key="o.key">
-                        <p
-                            x-text="o.code + ' (' + o.jenis + ') melebihi Qty Plan: plan ' + o.actual + ', breakdown ' + o.total">
+                        <p>
+                            <span class="font-semibold" x-text="o.code"></span>: plan <span x-text="o.actual"></span>,
+                            breakdown <span x-text="o.total"></span>
                         </p>
                     </template>
-                    <p x-show="overTotal > overList.length" class="mt-1 text-xs"
-                        x-text="'dan ' + (overTotal - overList.length) + ' lainnya (baris ditandai merah)'">
+                    <p x-show="overTotal > overList.length" class="mt-1 text-xs">
+                        dan <span x-text="overTotal - overList.length"></span> lainnya, barisnya ditandai merah
                     </p>
+                    @unless ($blokirMelebihi)
+                        <p class="mt-1 text-xs">Ini hanya peringatan, revisi tetap bisa disimpan.</p>
+                    @endunless
                 </div>
 
                 <div x-show="projectId && actual && adaMaterial" x-cloak class="space-y-4">
                     {{-- Salin semua item dari revisi --}}
-                    <div x-show="revList.length" x-cloak>
+                    <div>
                         <label for="copy" class="{{ $lbl }}">Salin item dari</label>
                         <select id="copy" x-model="copyId" @change="muatSalinan()" :disabled="memuat"
-                            class="{{ $mctl }} md:max-w-xs">
-                            <option value="">Kosong (tanpa salinan)</option>
+                            class="{{ $ctl }} {{ $dis }} md:max-w-xs">
+                            <option value="">Kosong</option>
+                            <option value="plan">Semua material MTO Plan</option>
                             <template x-for="r in revList" :key="r.id">
-                                <option :value="r.id"
-                                    x-text="'Rev ' + r.revisi + (r.aktif ? ' (aktif)' : '') + ' · ' + r.items_count + ' item'">
+                                <option :value="r.id" x-text="r.label" :selected="copyId === r.id">
                                 </option>
                             </template>
                         </select>
-                        <p class="mt-1 text-xs text-slate-400">Mengganti sumber akan mengganti semua baris di bawah.
-                            Item yang materialnya sudah tidak ada di MTO Plan aktif tidak ikut disalin. Jenis MTO
-                            diisi otomatis kalau materialnya hanya ada di satu jenis; kalau ada di beberapa jenis,
-                            pilih sendiri. Material, jenis, dan panel yang sama dijumlahkan.</p>
                     </div>
 
                     {{-- Baris item (tanpa scrollbar sendiri; modal yang scroll) --}}
@@ -539,8 +502,7 @@
                         {{-- Header kolom: hanya tablet/desktop --}}
                         <div
                             class="hidden grid-cols-12 gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 md:grid">
-                            <div class="col-span-3">Material</div>
-                            <div class="col-span-2">Jenis MTO</div>
+                            <div class="col-span-5">Material</div>
                             <div class="col-span-2">Panel</div>
                             <div class="col-span-2 text-right">Qty Plan</div>
                             <div class="col-span-2 text-right">Qty</div>
@@ -552,7 +514,7 @@
                                 <div class="grid grid-cols-12 items-end gap-x-2 gap-y-2 px-3 py-3 md:items-center"
                                     :data-row="row.uid">
                                     {{-- Material: semua material yang ada di MTO Plan aktif hull ini --}}
-                                    <div class="col-span-12 md:col-span-3">
+                                    <div class="col-span-12 md:col-span-5">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Material</label>
 
@@ -614,44 +576,26 @@
                                         </div>
                                     </div>
 
-                                    {{-- Jenis MTO: hanya jenis yang memuat material ini di MTO Plan aktif --}}
-                                    <div class="col-span-6 md:col-span-2">
-                                        <label
-                                            class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis
-                                            MTO</label>
-                                        <select x-model="row.jenis_mto_id" @change="cekPanel(row)"
-                                            :disabled="!row.material_id" aria-label="Jenis MTO"
-                                            :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
-                                            class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">
-                                            <option value=""
-                                                x-text="row.material_id ? 'Pilih jenis' : 'Pilih material dulu'">
-                                            </option>
-                                            <template x-for="j in jenisOptions(row)" :key="j.id">
-                                                <option :value="j.id" x-text="j.nama"
-                                                    :selected="row.jenis_mto_id === j.id"></option>
-                                            </template>
-                                        </select>
-                                    </div>
-
                                     {{-- Panel (option di-render server sekali, bukan x-for per baris);
                                          hanya panel untuk jenis kapal hull ini yang tampil --}}
-                                    <div class="col-span-6 md:col-span-2">
+                                    <div class="col-span-12 md:col-span-2">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Panel</label>
-                                        <select x-model="row.panel_id"
+                                        <select x-model="row.panel_id" @change="isiSisa(row)"
                                             :class="row.err && !row.panel_id ? 'border-red-400' : 'border-slate-300'"
                                             class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
                                             <option value="">Pilih panel</option>
                                             @foreach ($panels as $p)
                                                 <option value="{{ $p->id }}"
                                                     :hidden="!panelOk['{{ $p->id }}']"
-                                                    :disabled="!panelOk['{{ $p->id }}'] || panelDipakai(row, '{{ $p->id }}')">
+                                                    :disabled="!panelOk['{{ $p->id }}'] || panelDipakai(row,
+                                                        '{{ $p->id }}')">
                                                     {{ $p->nama_panel }}</option>
                                             @endforeach
                                         </select>
                                     </div>
 
-                                    {{-- Qty plan: sisa Actual jenis + material ini (semua panel) --}}
+                                    {{-- Qty plan: sisa Plan material ini (semua panel) --}}
                                     <div class="col-span-5 md:col-span-2">
                                         <label
                                             class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Qty
@@ -659,8 +603,8 @@
                                         <div class="flex h-[38px] items-center justify-end rounded-lg border px-2.5 text-sm font-semibold"
                                             :class="isOver(row) ? 'border-red-300 bg-red-50 text-red-600' :
                                                 'border-slate-200 bg-slate-50 text-slate-600'"
-                                            :title="(row.material_id && row.jenis_mto_id) ? 'Actual ' + actualRow(row): ''"
-                                            x-text="(row.material_id && row.jenis_mto_id) ? sisaRow(row) : '-'"></div>
+                                            :title="row.material_id ? 'Plan ' + actualRow(row) : ''"
+                                            x-text="row.material_id ? sisaRow(row) : '-'"></div>
                                     </div>
 
                                     {{-- Qty (bilangan bulat) --}}
@@ -702,6 +646,7 @@
                 <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                     <p class="text-sm text-slate-500">
                         <span class="font-semibold text-slate-900" x-text="jumlah"></span> item
+                        <span x-show="copyId === 'plan'">terisi, yang panelnya masih kosong tidak ikut disimpan</span>
                     </p>
                     <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:gap-3">
                         <button type="button" @click="openRev = false"
@@ -716,16 +661,16 @@
         </x-modal>
     </div>
 
-    {{-- Pop up approval (superadmin) --}}
-    @include('mto._approval')
-
     <script>
+        // Daftar jenis MTO, dipakai untuk pilihan MTO Plan di modal
+        const daftarJenisMto = @js($jenisPilihan);
+
         function mtoModal({
             openOnLoad,
             old,
             materials,
             panels,
-            jenisList,
+            jenisNama,
             lokasiId,
             projectId,
             jenisId,
@@ -749,17 +694,15 @@
                 idByCode[m.code] = m.id;
             });
             const panelById = Object.fromEntries(panels.map(p => [p.id, p]));
-            const jenisById = Object.fromEntries(jenisList.map(j => [j.id, j]));
 
             // Qty selalu bilangan bulat; data lama yang desimal dibulatkan saat disalin
-            // Batas qty dihitung per jenis + material (semua panel dijumlahkan)
+            // Batas qty dihitung per material (semua panel dijumlahkan)
             const newRow = (o = {}) => {
                 const id = String(o.material_id ?? '');
                 return {
                     uid: ++seq,
                     material_id: id,
                     mat_label: id && byId[id] ? byId[id].label : '',
-                    jenis_mto_id: String(o.jenis_mto_id ?? ''),
                     panel_id: String(o.panel_id ?? ''),
                     qty_mto: o.qty_mto === undefined || o.qty_mto === null || o.qty_mto === '' ?
                         '' : Math.round(Number(o.qty_mto)),
@@ -772,6 +715,7 @@
             };
 
             const awalProject = String(projectId ?? '');
+            const awalJenis = String(jenisId ?? '');
             // Lokasi awal: filter halaman, atau lokasi milik hull yang sedang dilihat
             const awalLokasi = String(lokasiId ?? '') ||
                 (projectOptions.find(p => p.id === awalProject)?.lokasi_id ?? '');
@@ -780,8 +724,12 @@
                 openRev: openOnLoad,
                 lokasiId: awalLokasi,
                 projectId: awalProject,
+                // Jenis MTO dipilih sekali, berlaku untuk semua item
+                jenisPilih: awalJenis,
                 projectOptions,
-                urlActual,
+                // Data hull untuk semua jenis: {revisions, next_rev, actual, actual_rev, panel_ids}
+                hull: null,
+                semuaRev: [],
                 revList: [],
                 nextRev: 0,
                 copyId: '',
@@ -793,13 +741,9 @@
                 cacheHull: {},
                 cacheItems: {},
 
-                // null = hull belum punya MTO Plan aktif; selain itu {jenis_id: {material_id: qty}}
+                // null = belum ada MTO Plan aktif untuk jenis ini; selain itu {material_id: qty Plan}
                 actual: null,
-                // {"jenis_id-material_id": qty Plan}
-                actualJM: {},
-                // {material_id: [jenis_id, ...]} jenis yang memuat material itu di Plan
-                matJenis: {},
-                // Nomor Rev MTO Plan aktif yang diikuti Breakdown
+                // Nomor Rev MTO Plan aktif (jenis ini) yang diikuti Breakdown
                 actualRev: null,
                 // {panel_id: true} panel untuk jenis kapal hull yang dipilih
                 panelOk: {},
@@ -815,9 +759,34 @@
                     return this.projectOptions.filter(p => p.lokasi_id === this.lokasiId);
                 },
 
+                get namaJenis() {
+                    return jenisNama[this.jenisPilih] ?? '';
+                },
+
+                // MTO Plan aktif di hull ini, satu per jenis
+                get daftarPlan() {
+                    const rev = this.hull?.actual_rev ?? {};
+                    return daftarJenisMto.filter(j => rev[j.id] !== undefined).map(j => ({
+                        id: j.id,
+                        nama: j.nama + ' Rev ' + rev[j.id]
+                    }));
+                },
+                get adaPlan() {
+                    return Object.keys(this.hull?.actual_rev ?? {}).length > 0;
+                },
+
+                // Hull dan MTO Plan sudah dipilih, datanya sudah dimuat
+                get siap() {
+                    return !!this.projectId && !!this.jenisPilih && !!this.hull && !this.memuat;
+                },
+
+                get urlPlan() {
+                    return urlActual + '?project=' + this.projectId;
+                },
+
                 // Ada minimal satu material di MTO Plan aktif
                 get adaMaterial() {
-                    return Object.keys(this.matJenis).length > 0;
+                    return Object.keys(this.actual ?? {}).length > 0;
                 },
 
                 // Ada minimal satu panel untuk jenis kapal hull ini
@@ -825,33 +794,25 @@
                     return Object.keys(this.panelOk).length > 0;
                 },
 
-                // Kunci batas qty: jenis + material
-                kunci(r) {
-                    return r.jenis_mto_id + '-' + r.material_id;
+                // Revisi sumber salinan: jenis yang sama, ditambah data lama tanpa jenis
+                revJenis() {
+                    return this.semuaRev
+                        .filter(r => r.jenis_id === this.jenisPilih || r.jenis_id === '')
+                        .map(r => ({
+                            ...r,
+                            label: (r.jenis_id ? '' : 'Tanpa jenis, ') + 'Rev ' + r.revisi + (r.aktif ? ' · aktif' :
+                                    '') +
+                                ' · ' + r.items_count + ' item'
+                        }));
                 },
 
-                // Jenis yang boleh dipilih untuk material di baris ini
-                jenisOptions(row) {
-                    const ids = this.matJenis[row.material_id] || [];
-                    return jenisList.filter(j => ids.includes(j.id));
-                },
-
-                // Jenis otomatis terisi kalau material hanya ada di satu jenis; tidak valid -> dikosongkan
-                autoJenis(row) {
-                    const ids = this.matJenis[row.material_id] || [];
-                    if (!ids.includes(row.jenis_mto_id)) {
-                        row.jenis_mto_id = ids.length === 1 ? ids[0] : '';
-                    }
-                },
-
-                // Panel sudah dipakai kombinasi material + jenis yang sama di baris lain
+                // Panel sudah dipakai material yang sama di baris lain
                 panelDipakai(row, pid) {
-                    return !!row.material_id && !!row.jenis_mto_id && this.rows.some(r => r !== row &&
-                        r.material_id === row.material_id && r.jenis_mto_id === row.jenis_mto_id &&
-                        r.panel_id === pid);
+                    return !!row.material_id && this.rows.some(r => r !== row &&
+                        r.material_id === row.material_id && r.panel_id === pid);
                 },
 
-                // Setelah material/jenis diganti: kosongkan panel kalau kombinasinya sudah dipakai
+                // Setelah material diganti: kosongkan panel kalau kombinasinya sudah dipakai
                 cekPanel(row) {
                     if (row.panel_id && this.panelDipakai(row, row.panel_id)) row.panel_id = '';
                 },
@@ -860,51 +821,51 @@
                     return q !== '' && q !== null && Number.isInteger(q) && q >= 0;
                 },
 
-                // Panel terisi otomatis dari baris sebelumnya, jadi tidak dihitung untuk menilai baris kosong
+                // Baris tanpa qty dilewati kalau materialnya kosong (panel terisi otomatis dari baris sebelumnya),
+                // atau material dari MTO Plan yang belum dibagi ke panel
                 isBlank(r) {
-                    return !r.material_id && !r.mat_label && (r.qty_mto === '' || r.qty_mto === null);
+                    if (r.qty_mto !== '' && r.qty_mto !== null) return false;
+                    return r.material_id ? !r.panel_id : !r.mat_label;
                 },
 
                 isComplete(r) {
-                    return r.material_id && r.jenis_mto_id && r.panel_id && this.isQtyOk(r.qty_mto);
+                    return r.material_id && r.panel_id && this.isQtyOk(r.qty_mto);
                 },
 
                 filledRows() {
                     return this.rows.filter(r => !this.isBlank(r));
                 },
 
-                // Qty Plan per jenis + material, dan daftar jenis per material
-                hitungActual() {
-                    const jm = {};
-                    const mj = {};
-                    if (this.actual) {
-                        for (const j in this.actual) {
-                            for (const m in this.actual[j]) {
-                                jm[j + '-' + m] = Number(this.actual[j][m]);
-                                (mj[m] ??= []).push(j);
-                            }
-                        }
-                    }
-                    this.actualJM = jm;
-                    this.matJenis = mj;
-                },
-
-                // Semua material yang ada di MTO Plan aktif (jenis apa pun)
+                // Semua material yang ada di MTO Plan aktif jenis ini
                 poolAll() {
                     if (!this.actual) return [];
-                    return this.poolCache.all ??= materials.filter(m => this.matJenis[m.id] !== undefined);
+                    return this.poolCache.all ??= materials.filter(m => this.actual[m.id] !== undefined);
+                },
+
+                // Semua material MTO Plan: satu baris per material, panel dan qty masih kosong
+                barisPlan() {
+                    return this.poolAll()
+                        .filter(m => Number(this.actual[m.id]) > 0)
+                        .map(m => newRow({
+                            material_id: m.id
+                        }));
+                },
+
+                // Panel dipilih dan qty masih kosong: diisi sisa Qty Plan
+                isiSisa(row) {
+                    const kosong = row.qty_mto === '' || row.qty_mto === null;
+                    if (row.material_id && row.panel_id && kosong && this.sisaRow(row) > 0) row.qty_mto = this.sisaRow(row);
                 },
 
                 // Dihitung SEKALI per perubahan (O(n)); isOver(row) per baris tinggal O(1)
-                // Kunci total: jenis_id-material_id
                 hitung() {
                     const t = {};
                     let isi = 0;
 
                     for (const r of this.rows) {
                         if (!this.isBlank(r)) isi++;
-                        if (r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto)) {
-                            const k = this.kunci(r);
+                        if (r.material_id && this.isQtyOk(r.qty_mto)) {
+                            const k = r.material_id;
                             t[k] = (t[k] || 0) + r.qty_mto;
                         }
                     }
@@ -914,15 +875,13 @@
 
                     if (this.actual) {
                         for (const k in t) {
-                            const a = this.actualJM[k] || 0;
+                            const a = Number(this.actual[k] ?? 0);
                             if (t[k] > a) {
                                 total++;
                                 if (over.length < 10) {
-                                    const [jid, mid] = k.split('-');
                                     over.push({
                                         key: k,
-                                        code: byId[mid] ? byId[mid].code : mid,
-                                        jenis: jenisById[jid] ? jenisById[jid].nama : '-',
+                                        code: byId[k] ? byId[k].code : k,
                                         total: t[k],
                                         actual: a
                                     });
@@ -938,20 +897,20 @@
                 },
 
                 totalRow(r) {
-                    return this.totals[this.kunci(r)] || 0;
+                    return this.totals[r.material_id] || 0;
                 },
 
                 actualRow(r) {
-                    return this.actualJM[this.kunci(r)] || 0;
+                    return Number(this.actual?.[r.material_id] ?? 0);
                 },
 
-                // Qty plan = sisa Actual jenis + material ini setelah dikurangi total semua baris (semua panel)
+                // Qty plan = sisa Plan material ini setelah dikurangi total semua baris (semua panel)
                 sisaRow(r) {
                     return this.actualRow(r) - this.totalRow(r);
                 },
 
                 isOver(r) {
-                    if (!this.actual || !r.material_id || !r.jenis_mto_id) return false;
+                    if (!this.actual || !r.material_id) return false;
                     return this.totalRow(r) > this.actualRow(r);
                 },
 
@@ -984,24 +943,29 @@
                 resetHull() {
                     this.tok++;
                     this.memuat = false;
-                    this.revList = [];
-                    this.nextRev = 0;
-                    this.copyId = '';
-                    this.actual = null;
-                    this.actualJM = {};
-                    this.matJenis = {};
-                    this.actualRev = null;
+                    this.hull = null;
+                    this.semuaRev = [];
                     this.panelOk = {};
+                    this.terapkanJenis();
+                },
+
+                // Ambil bagian data hull untuk jenis yang dipilih
+                terapkanJenis() {
+                    const j = this.jenisPilih;
+                    this.revList = j ? this.revJenis() : [];
+                    this.nextRev = this.hull?.next_rev?.[j] ?? 0;
+                    this.actual = (j && this.hull?.actual?.[j]) || null;
+                    this.actualRev = this.hull?.actual_rev?.[j] ?? null;
+                    // Revisi baru dimulai kosong; isinya baru muncul kalau sumber salinan dipilih
+                    this.copyId = '';
                     this.poolCache = {};
                     this.hitung();
                 },
 
-                // Material/jenis yang tidak ada di Actual aktif, dan panel yang tidak sesuai jenis kapal, dikosongkan supaya tidak lolos tanpa sadar
+                // Material yang tidak ada di Plan aktif dan panel yang tidak sesuai jenis kapal dikosongkan supaya tidak lolos tanpa sadar
                 rapikanBaris() {
                     this.rows.forEach(r => {
-                        if (r.material_id && this.matJenis[r.material_id] === undefined) r.material_id = '';
-                        if (r.material_id) this.autoJenis(r);
-                        else r.jenis_mto_id = '';
+                        if (r.material_id && this.actual?.[r.material_id] === undefined) r.material_id = '';
                         if (r.panel_id && !this.panelOk[r.panel_id]) r.panel_id = '';
                     });
                 },
@@ -1026,25 +990,21 @@
                         }
                         if (tok !== this.tok) return;
 
-                        this.revList = d.revisions;
-                        this.nextRev = d.next_rev;
-                        this.actual = d.actual ?? null;
-                        this.actualRev = d.actual_rev ?? null;
+                        this.hull = d;
+                        this.semuaRev = d.revisions;
                         this.panelOk = Object.fromEntries((d.panel_ids ?? []).map(id => [id, true]));
-                        this.poolCache = {};
-                        this.hitungActual();
-                        if (!this.copyId || !this.revList.some(r => r.id === this.copyId)) {
-                            const aktif = this.revList.find(r => r.aktif) ?? this.revList[0];
-                            this.copyId = aktif ? aktif.id : '';
-                        }
                         this.memuat = false;
 
-                        if (muatBaris) {
-                            if (this.actual) await this.muatSalinan();
-                            else this.setRows([]);
+                        // Jenis tanpa MTO Plan aktif tidak bisa dibagi; kalau Plan-nya hanya satu, langsung dipilih
+                        const plan = this.daftarPlan;
+                        if (!plan.some(j => j.id === this.jenisPilih)) {
+                            this.jenisPilih = plan.length === 1 ? plan[0].id : '';
                         }
+                        this.terapkanJenis();
 
-                        this.rapikanBaris();
+                        if (muatBaris) await this.muatSalinan();
+                        else if (this.jenisPilih) this.rapikanBaris();
+
                         this.hitung();
                     } catch (e) {
                         if (tok === this.tok) {
@@ -1054,12 +1014,17 @@
                     }
                 },
 
-                // Isi baris = item dari revisi sumber; material + jenis + panel yang sama dijumlahkan
+                // Isi baris = item dari revisi sumber; material + panel yang sama dijumlahkan
                 async muatSalinan() {
                     this.formError = '';
 
-                    if (!this.copyId) {
+                    if (!this.copyId || !this.actual) {
                         this.setRows([]);
+                        return;
+                    }
+
+                    if (this.copyId === 'plan') {
+                        this.setRows(this.barisPlan());
                         return;
                     }
 
@@ -1078,24 +1043,18 @@
                         const gabung = new Map();
                         list.forEach(i => {
                             const mid = String(i.material_id ?? '');
-                            const ids = this.matJenis[mid];
-                            if (!this.actual || !ids) {
+                            if (this.actual[mid] === undefined) {
                                 lewat++;
                                 return;
                             }
 
-                            // Jenis dari item; kalau kosong/tidak valid: otomatis kalau hanya satu jenis, selain itu kosong
-                            let jid = String(i.jenis_mto_id ?? '');
-                            if (!ids.includes(jid)) jid = ids.length === 1 ? ids[0] : '';
-
-                            const k = mid + '-' + jid + '-' + String(i.panel_id ?? '');
+                            const k = mid + '-' + String(i.panel_id ?? '');
                             const ada = gabung.get(k);
                             if (ada) {
                                 ada.qty_mto += Math.round(Number(i.qty_mto));
                             } else {
                                 gabung.set(k, newRow({
                                     material_id: mid,
-                                    jenis_mto_id: jid,
                                     panel_id: i.panel_id,
                                     qty_mto: i.qty_mto
                                 }));
@@ -1117,11 +1076,12 @@
                         const pesan = [];
                         if (lewat) {
                             pesan.push(lewat +
-                                ' item tidak disalin karena materialnya tidak ada di MTO Plan aktif.');
+                                ' item tidak disalin karena materialnya tidak ada di MTO Plan aktif jenis ini.');
                         }
                         if (tanpaPanel) {
                             pesan.push(tanpaPanel +
-                                ' baris perlu dipilih ulang panelnya karena panel lamanya tidak sesuai jenis kapal hull ini.');
+                                ' baris perlu dipilih ulang panelnya karena panel lamanya tidak sesuai jenis kapal hull ini.'
+                            );
                         }
                         this.formError = pesan.join(' ');
                     } catch (e) {
@@ -1135,6 +1095,7 @@
                     this.menyimpan = false;
                     this.lokasiId = awalLokasi;
                     this.projectId = awalProject;
+                    this.jenisPilih = awalJenis;
                     // Data Actual bisa berubah sejak modal terakhir dibuka, jadi cache dibuang
                     this.cacheHull = {};
                     this.cacheItems = {};
@@ -1151,9 +1112,23 @@
                 },
 
                 pilihHull() {
+                    this.jenisPilih = '';
                     this.resetHull();
                     this.setRows([]);
                     this.muatHull(true);
+                },
+
+                // Ganti jenis: baris diganti dengan isi revisi aktif jenis itu
+                pilihJenis() {
+                    this.tok++;
+                    this.memuat = false;
+                    this.setRows([]);
+                    if (this.hull) {
+                        this.terapkanJenis();
+                        this.muatSalinan();
+                    } else {
+                        this.muatHull(true);
+                    }
                 },
 
                 // ---------- Dropdown material ----------
@@ -1203,7 +1178,6 @@
                     const id = idByLabel[teks] ?? idByCode[teks.trim()] ?? '';
                     // Hanya material yang ada di MTO Plan aktif hull ini yang dianggap valid
                     row.material_id = (id && this.poolAll().some(m => m.id === id)) ? id : '';
-                    this.autoJenis(row);
                     this.cekPanel(row);
                     row.list = this.cari(teks, row);
                     row.hi = 0;
@@ -1216,7 +1190,6 @@
                     row.mat_label = m.label;
                     row.err = false;
                     row.open = false;
-                    this.autoJenis(row);
                     this.cekPanel(row);
                     this.hitung();
                 },
@@ -1295,16 +1268,22 @@
                         return;
                     }
 
+                    if (!this.jenisPilih) {
+                        e.preventDefault();
+                        this.formError = 'Pilih MTO Plan terlebih dahulu.';
+                        return;
+                    }
+
                     if (!this.actual) {
                         e.preventDefault();
-                        this.formError = 'Hull ini belum punya MTO Plan. Isi MTO Plan dulu.';
+                        this.formError = 'Hull ini belum punya MTO Plan jenis ini. Isi MTO Plan dulu.';
                         return;
                     }
 
                     const filled = this.filledRows();
                     if (filled.length === 0) {
                         e.preventDefault();
-                        this.formError = 'Tambahkan minimal satu item sebelum menyimpan.';
+                        this.formError = 'Isi panel dan qty minimal satu material sebelum menyimpan.';
                         return;
                     }
 
@@ -1313,19 +1292,18 @@
                         e.preventDefault();
                         bad.forEach(r => r.err = true);
                         this.formError =
-                            'Ada baris yang belum lengkap atau qty bukan bilangan bulat (material dipilih dari daftar, jenis MTO, panel, dan qty wajib diisi).';
+                            'Ada baris yang belum lengkap atau qty bukan bilangan bulat (material dipilih dari daftar, panel, dan qty wajib diisi).';
                         return;
                     }
 
-                    // Pengaman: satu kombinasi material + jenis + panel hanya boleh satu baris
+                    // Pengaman: satu kombinasi material + panel hanya boleh satu baris
                     const seen = new Set();
                     for (const r of filled) {
-                        const key = r.material_id + '-' + r.jenis_mto_id + '-' + r.panel_id;
+                        const key = r.material_id + '-' + r.panel_id;
                         if (seen.has(key)) {
                             e.preventDefault();
                             r.err = true;
-                            this.formError = 'Material ' + byId[r.material_id].code + ' (' +
-                                jenisById[r.jenis_mto_id].nama + ') di panel ' +
+                            this.formError = 'Material ' + byId[r.material_id].code + ' di panel ' +
                                 panelById[r.panel_id].nama + ' muncul lebih dari sekali. Hapus salah satu barisnya.';
                             return;
                         }
@@ -1343,7 +1321,6 @@
                     // Payload dibuat sekali saat submit, bukan di tiap ketikan
                     this.$refs.itemsJson.value = JSON.stringify(filled.map(r => ({
                         material_id: r.material_id,
-                        jenis_mto_id: r.jenis_mto_id,
                         panel_id: r.panel_id,
                         qty_mto: r.qty_mto,
                     })));

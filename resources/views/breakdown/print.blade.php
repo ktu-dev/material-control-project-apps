@@ -1,7 +1,23 @@
 @php
     $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, '.', ''), '0'), '.');
-    // Label remark: "MR 17 DEC" (tanpa jam)
-    $label = fn($tanggal) => 'MR ' . strtoupper($tanggal->format('d M'));
+    // Remark dalam satu baris, tanggal di bulan yang sama digabung: "MR 17, 26 DEC, 3 JAN"
+    $remark = fn($days) => collect($days)->isEmpty()
+        ? '-'
+        : 'MR ' .
+            collect($days)
+                ->groupBy(fn($d) => $d->format('Y-m'))
+                ->map(
+                    fn($g) => $g->map(fn($d) => $d->format('d'))->implode(', ') .
+                        ' ' .
+                        strtoupper($g->first()->format('M')),
+                )
+                ->implode(', ');
+    // BA tanpa panel berlaku untuk semua panel
+    $adaBa = fn($r) => collect($baMap[$r->material_id] ?? [])->contains(
+        fn($ba) => $ba['panel_id'] === null || $ba['panel_id'] === (int) $r->panel_id,
+    );
+    // Kalau panel sudah dipilih, kolom PANEL tidak perlu (sudah ada di kop)
+    $showPanel = !$panelNama;
     // Judul baris kedua: jenis MTO dari filter, kosong = semua MTO
     $namaJenis = $jenis ? strtoupper($jenis->nama_jenis_mto) : 'SEMUA MTO';
     // Warna status (sama dengan halaman): boros merah, kurang req kuning
@@ -10,8 +26,6 @@
         'KURANG REQ' => 'background:#fde047;color:#0f172a;',
         'SESUAI MTO' => 'color:#475569;',
     ];
-    $check =
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" style="display:inline-block;width:9px;height:9px;vertical-align:-1px;"><path fill-rule="evenodd" d="M16.7 5.3a1 1 0 010 1.4l-7.5 7.5a1 1 0 01-1.4 0L3.3 9.7a1 1 0 111.4-1.4l3.8 3.8 6.8-6.8a1 1 0 011.4 0z" clip-rule="evenodd"/></svg>';
 @endphp
 <!DOCTYPE html>
 <html lang="id">
@@ -200,27 +214,41 @@
 
         table.items th,
         table.items td {
-            border: 1px solid #000;
-            padding: 0.8mm 1.2mm;
-            line-height: 1.15;
-            font-size: 9.5pt;
+            border: 0.5pt solid #000;
+            padding: 0.5mm 1mm;
+            line-height: 1.1;
+            font-size: 9pt;
+            vertical-align: middle;
         }
 
         table.items th {
             font-weight: bold;
             text-align: center;
             background: #fff;
-            font-size: 9pt;
+            padding: 1mm 0.5mm;
+            white-space: nowrap;
         }
 
         table.items td {
-            height: 5.5mm;
+            height: 4.6mm;
             word-wrap: break-word;
         }
 
-        table.items td.remark {
+        /* Kolom Rev dibuat kecil supaya tempatnya dipakai nama material */
+        table.items th.rev,
+        table.items td.rev {
+            padding-left: 0.2mm;
+            padding-right: 0.2mm;
             font-size: 8pt;
-            line-height: 1.2;
+            text-align: center;
+            white-space: normal;
+        }
+
+        /* Revisi aktif: kolom abu-abu */
+        table.items th.aktif,
+        table.items td.aktif {
+            background: #e2e8f0;
+            font-weight: bold;
         }
 
         table.items thead {
@@ -314,7 +342,9 @@
                             <td class="v">: {{ $project->ukuran_kapal }}</td>
                             <td class="gap"></td>
                             <td>Rev.</td>
-                            <td class="v">: {{ $revision->revisi }}</td>
+                            <td class="v">:
+                                {{ $jenis ? $revisions->whereIn('id', $aktifIds)->pluck('revisi')->implode(', ') : $revLabel }}
+                            </td>
                         </tr>
                         <tr>
                             <td>Jenis Kapal</td>
@@ -343,49 +373,54 @@
 
                     <table class="items">
                         <colgroup>
-                            <col style="width:5%">
-                            <col style="width:9%">
-                            <col style="width:9%">
+                            <col style="width:3.6%">
+                            @if ($showPanel)
+                                <col style="width:10%">
+                            @endif
                             <col>
                             @foreach ($revisions as $rv)
-                                <col style="width:5.5%">
+                                <col style="width:{{ $jenis ? '3.9%' : '6.5%' }}">
                             @endforeach
-                            <col style="width:7%">
-                            <col style="width:8%">
-                            <col style="width:7%">
-                            <col style="width:11%">
-                            <col style="width:13%">
+                            <col style="width:4.6%">
+                            <col style="width:4.6%">
+                            <col style="width:4.6%">
+                            <col style="width:10.2%">
+                            <col style="width:14%">
+                            <col style="width:5%">
                         </colgroup>
                         <thead>
                             <tr>
                                 <th>NO.</th>
-                                <th>CODE</th>
-                                <th>PANEL</th>
+                                @if ($showPanel)
+                                    <th>PANEL</th>
+                                @endif
                                 <th>ITEM</th>
                                 @foreach ($revisions as $rv)
-                                    <th style="padding:0.8mm 0.5mm;font-size:8pt;white-space:nowrap;">
-                                        @if ($rv->id === $revision->id)
-                                            {!! $check !!}
-                                        @endif
+                                    <th class="rev {{ in_array($rv->id, $aktifIds, true) ? 'aktif' : '' }}">
+                                        @unless ($jenis)
+                                            {{ $rv->jenisMto->nama_jenis_mto ?? 'Tanpa jenis' }}<br>
+                                        @endunless
                                         Rev {{ $rv->revisi }}
                                     </th>
                                 @endforeach
                                 <th>MTO</th>
-                                <th>ACC. REQ</th>
+                                <th>ACC.<br>REQ</th>
                                 <th>SISA</th>
                                 <th>STATUS</th>
                                 <th>REMARK</th>
+                                <th>BA</th>
                             </tr>
                         </thead>
                         <tbody>
                             @forelse ($list as $r)
                                 <tr>
                                     <td align="center">{{ $loop->iteration }}</td>
-                                    <td align="center">{{ $r->item_code }}</td>
-                                    <td align="center" style="font-size:8.5pt;">{{ $r->panel }}</td>
+                                    @if ($showPanel)
+                                        <td align="center" style="font-size:8.5pt;">{{ $r->panel }}</td>
+                                    @endif
                                     <td>{{ $r->deskripsi ?? '-' }}</td>
                                     @foreach ($revisions as $rv)
-                                        <td align="center" style="padding:0.8mm 0.5mm;font-size:9pt;">
+                                        <td class="rev {{ in_array($rv->id, $aktifIds, true) ? 'aktif' : '' }}">
                                             {{ $fmt($r->revs[$rv->id] ?? 0) }}</td>
                                     @endforeach
                                     <td align="center">{{ $fmt($r->qty_mto) }}</td>
@@ -393,28 +428,27 @@
                                     <td align="center" style="{{ $r->sisa < 0 ? 'font-weight:bold;' : '' }}">
                                         {{ $fmt($r->sisa) }}</td>
                                     <td align="center"
-                                        style="font-size:8.5pt;font-weight:bold;{{ $statStyle[$r->status] ?? '' }}">
+                                        style="font-size:8.5pt;font-weight:bold;white-space:nowrap;padding-left:0;padding-right:0;{{ $statStyle[$r->status] ?? '' }}">
                                         {{ $r->status }}</td>
                                     <td class="remark">
-                                        @forelse ($r->days as $d)
-                                            {{ $label($d) }}@if (!$loop->last)
-                                                <br>
-                                            @endif
-                                        @empty
-                                            -
-                                        @endforelse
+                                        {{ $remark($r->days) }}
+                                    </td>
+                                    {{-- Sesuai MTO tidak perlu BA, jadi "-" --}}
+                                    <td align="center" style="white-space:nowrap;padding-left:0;padding-right:0;">
+                                        {{ $adaBa($r) ? 'Ada' : ($r->status === 'SESUAI MTO' ? '-' : 'Tidak') }}
                                     </td>
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="{{ 9 + $revisions->count() }}" align="center">Tidak ada data.</td>
+                                    <td colspan="{{ ($showPanel ? 9 : 8) + $revisions->count() }}" align="center">
+                                        Tidak ada data.</td>
                                 </tr>
                             @endforelse
                         </tbody>
                     </table>
 
-                    <p style="margin:2mm 0 0;font-size:8.5pt;color:#333;">
-                        {!! $check !!} = revisi aktif (dipakai untuk status).
+                    <p style="margin:2mm 0 0;font-size:8pt;color:#333;">
+                        Kolom abu-abu = revisi aktif, dipakai untuk menghitung status.
                     </p>
 
                 </td>

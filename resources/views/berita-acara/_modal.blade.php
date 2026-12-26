@@ -3,6 +3,8 @@
     Pakai: @include('berita-acara._modal')                       -> setelah simpan, halaman di-reload
            @include('berita-acara._modal', ['after' => 'detail']) -> setelah simpan, buka popup detail BA
     Dibuka lewat event: $dispatch('buat-ba', { project, material })
+    Update BA: $dispatch('buat-ba', { project, ganti: { id, status, keterangan, fileName, panel, materials: [{id, code}] } })
+               -> BA baru dibuat, BA lama pindah ke Riwayat
     atau otomatis lewat alamat ?buat=1&project=..&material=..
     Urutan isian: Lokasi -> Hull -> Material -> Keterangan & PDF
     Status material dihitung seperti Summary (MTO Actual aktif, semua panel dijumlahkan).
@@ -32,7 +34,8 @@
 
             {{-- Kepala --}}
             <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5">
-                <p class="text-base font-semibold text-slate-900">Buat Berita Acara</p>
+                <p class="text-base font-semibold text-slate-900"
+                    x-text="ganti ? 'Update Berita Acara' : 'Buat Berita Acara'"></p>
                 <button type="button" @click="close()" :disabled="submitting" aria-label="Tutup"
                     class="grid size-8 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700">
                     <i class="bi bi-x-lg"></i>
@@ -49,11 +52,24 @@
                     </template>
                 </div>
 
-                {{-- Lokasi & Hull --}}
+                {{-- Mode Update --}}
+                <template x-if="ganti">
+                    <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                        <input type="hidden" name="ganti_id" :value="ganti.id">
+                        <input type="hidden" name="project_id" :value="projectId">
+                        <p>BA lama tidak hilang, tetap bisa dilihat di tab Riwayat.</p>
+                        <p x-show="terlewat.length" class="mt-1 font-semibold text-red-600"
+                            x-text="'Tidak ikut dipilih karena statusnya sudah berubah atau sudah punya BA lain: ' + terlewat.join(', ')">
+                        </p>
+                    </div>
+                </template>
+
+                {{-- Lokasi & Hull (terkunci saat Update) --}}
                 <div class="grid gap-3 sm:grid-cols-2">
                     <div>
                         <label class="{{ $baLbl }}">Lokasi</label>
-                        <select x-model="lokasiId" @change="onLokasi()" class="{{ $baCtl }}">
+                        <select x-model="lokasiId" @change="onLokasi()" :disabled="!!ganti"
+                            class="{{ $baCtl }}">
                             <option value="">Pilih lokasi</option>
                             @foreach ($baData['lokasis'] as $l)
                                 <option value="{{ $l->id }}">{{ $l->nama_lokasi }}</option>
@@ -62,8 +78,8 @@
                     </div>
                     <div>
                         <label class="{{ $baLbl }}">Hull</label>
-                        <select name="project_id" x-model="projectId" @change="onProject()" :disabled="!lokasiId"
-                            required class="{{ $baCtl }}">
+                        <select name="project_id" x-model="projectId" @change="onProject()"
+                            :disabled="!lokasiId || !!ganti" required class="{{ $baCtl }}">
                             <option value="" x-text="lokasiId ? 'Pilih hull' : 'Pilih lokasi dulu'"></option>
                             <template x-for="p in hulls" :key="p.id">
                                 <option :value="p.id" x-text="p.label" :selected="p.id === projectId"></option>
@@ -105,7 +121,9 @@
                             <p x-show="projectId && loading" x-cloak class="p-4 text-center text-xs text-slate-400">
                                 Memuat material...</p>
                             <p x-show="projectId && !loading && !list.length" x-cloak
-                                class="p-4 text-center text-xs text-slate-400">Tidak ada material Boros / Kurang Req.</p>
+                                class="p-4 text-center text-xs text-slate-400">Tidak ada material Boros / Kurang Req
+                                yang
+                                belum punya BA.</p>
                             <p x-show="projectId && !loading && list.length && !filtered.length" x-cloak
                                 class="p-4 text-center text-xs text-slate-400">Tidak ada yang cocok.</p>
 
@@ -141,16 +159,21 @@
                 <fieldset :disabled="!chosenList.length" class="space-y-4">
                     <div>
                         <label class="{{ $baLbl }}">Keterangan</label>
-                        <textarea name="keterangan" rows="3" maxlength="2000" required
+                        <textarea x-ref="ket" name="keterangan" rows="3" maxlength="2000" required
                             :placeholder="!chosenList.length ? 'Pilih material dulu' : (status === 'KURANG REQ' ?
                                 'Jelaskan kenapa kurang request' : 'Jelaskan kenapa boros')"
                             class="{{ $baCtl }}"></textarea>
                     </div>
                     <div>
-                        <label class="{{ $baLbl }}">File BA <span class="font-normal text-slate-400">(PDF, maks. 10
+                        <label class="{{ $baLbl }}">File BA <span class="font-normal text-slate-400">(PDF,
+                                maks. 10
                                 MB)</span></label>
-                        <input type="file" name="file" accept="application/pdf,.pdf" required
+                        <input x-ref="file" type="file" name="file" accept="application/pdf,.pdf"
+                            :required="!ganti"
                             class="block w-full rounded-lg border border-slate-300 bg-white text-sm text-slate-700 file:mr-3 file:cursor-pointer file:border-0 file:bg-slate-100 file:px-3 file:py-2 file:text-sm file:font-semibold file:text-slate-700 hover:file:bg-slate-200 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400">
+                        <p x-show="ganti" x-cloak class="mt-1 break-words text-[11px] text-slate-500"
+                            x-text="ganti ? 'Kosongkan kalau PDF tidak berubah. PDF sekarang: ' + ganti.fileName : ''">
+                        </p>
                     </div>
                 </fieldset>
             </div>
@@ -163,7 +186,7 @@
                 </button>
                 <button type="submit" :disabled="submitting || !chosenList.length"
                     class="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50">
-                    <span x-text="submitting ? 'Menyimpan...' : 'Simpan BA'"></span>
+                    <span x-text="submitting ? 'Menyimpan...' : (ganti ? 'Simpan Update' : 'Simpan BA')"></span>
                 </button>
             </div>
         </form>
@@ -180,6 +203,8 @@
             list: [], // material Boros / Kurang Req: {id, code, desc, status}
             chosen: {}, // id => material
             pending: [], // id yang harus terpilih begitu daftar termuat
+            ganti: null, // BA lama yang sedang di-update; null = buat BA baru
+            terlewat: [], // kode material BA lama yang tidak bisa dipilih lagi
             search: '',
             loading: false,
             submitting: false,
@@ -216,9 +241,13 @@
                 if (init.preset) this.$nextTick(() => this.openWith(init.preset));
             },
 
-            // Dipanggil dari event "buat-ba": {project, material}
+            // Dipanggil dari event "buat-ba": {project, material} atau {project, ganti}
             openWith(d) {
-                this.$refs.form.reset();
+                // Dikosongkan satu per satu: form.reset() ikut mengosongkan pilihan lokasi & hull lewat x-model
+                this.ganti = d.ganti || null;
+                this.terlewat = [];
+                this.$refs.ket.value = this.ganti ? this.ganti.keterangan : '';
+                this.$refs.file.value = '';
                 this.errors = [];
                 this.search = '';
                 this.list = [];
@@ -229,6 +258,7 @@
                 this.lokasiId = p ? p.lokasi_id : '';
                 this.projectId = p ? pid : '';
                 this.pending = p && d.material ? [String(d.material)] : [];
+                if (p && this.ganti) this.pending = this.ganti.materials.map(m => m.id);
 
                 if (!this.$refs.dlg.open) this.$refs.dlg.showModal();
                 if (this.projectId) this.loadMaterials();
@@ -267,13 +297,18 @@
                     return;
                 }
                 this.loading = true;
+                let ok = false;
+                // Mode Update: material milik BA yang di-update tetap ikut tampil
+                const query = this.ganti ? '?ganti=' + this.ganti.id + (this.ganti.panel ? '&panel=' + this.ganti
+                    .panel : '') : '';
                 try {
-                    const res = await fetch(init.materialsUrl + '/' + this.projectId, {
+                    const res = await fetch(init.materialsUrl + '/' + this.projectId + query, {
                         headers: {
                             'Accept': 'application/json'
                         }
                     });
                     this.list = res.ok ? await res.json() : [];
+                    ok = res.ok;
                 } catch (e) {
                     this.list = [];
                 }
@@ -281,10 +316,17 @@
 
                 // Material bawaan (dari tombol Buat BA di Summary/Breakdown) langsung dipilih kalau ada di daftar
                 const byId = Object.fromEntries(this.list.map(m => [m.id, m]));
-                this.pending.map(id => byId[id]).filter(Boolean).forEach(m => {
+                const siap = this.pending.map(id => byId[id]).filter(Boolean);
+                // Satu BA hanya untuk satu status: utamakan status BA lama, kalau tidak ada pakai yang pertama
+                const st = this.ganti && siap.some(m => m.status === this.ganti.status) ?
+                    this.ganti.status : (siap[0] ? siap[0].status : '');
+                siap.filter(m => m.status === st).forEach(m => {
                     this.chosen[m.id] = m;
                 });
                 this.pending = [];
+                if (ok && this.ganti) {
+                    this.terlewat = this.ganti.materials.filter(m => !this.chosen[m.id]).map(m => m.code);
+                }
             },
 
             isChosen(id) {

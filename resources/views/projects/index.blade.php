@@ -103,15 +103,22 @@
     }" x-init="$watch('open', v => { if (v) { $nextTick(() => $refs.hull.focus()); } else { dd = null; } })" @keydown.escape.window="open = false">
 
         {{-- Header halaman --}}
-        <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0">
                 <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Project</h1>
                 <p class="mt-1 text-sm text-slate-500">Daftar project (hull) yang dimonitor material requestnya.</p>
             </div>
-            <button type="button" @click="openCreate()"
-                class="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 sm:w-auto">
-                <i class="bi bi-plus-lg"></i> Tambah Project
-            </button>
+
+            {{-- Sama seperti Berita Acara. HP: dua kolom, web: satu baris --}}
+            <div class="grid grid-cols-2 gap-2 sm:flex">
+                {{-- Log Activity: siapa menambah / mengubah / menghapus project --}}
+                @include('log-activity._tombol', ['modul' => 'Project'])
+
+                <button type="button" @click="openCreate()"
+                    class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-700">
+                    <i class="bi bi-plus-lg"></i> Tambah Project
+                </button>
+            </div>
         </div>
 
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">

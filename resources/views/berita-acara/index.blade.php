@@ -22,7 +22,22 @@
             'project' => $projectId,
             'panel' => $panelId,
             'status' => $status,
+            'tampil' => $riwayat ? 'riwayat' : null,
         ]);
+
+        // Tab Aktif / Riwayat: filter dan pencarian ikut terbawa
+        $tabUrl = fn(bool $r) => url('/berita-acara') .
+            '?' .
+            http_build_query(['tampil' => $r ? 'riwayat' : null] + $filterAktif + ($q !== '' ? ['q' => $q] : []));
+
+        // Keterangan arsip di Riwayat, mis. "Diganti oleh budi, 26 Dec 2026 08:47"
+        $arsipInfo = fn($ba) => $ba->trashed()
+            ? ($ba->diganti_oleh_id ? 'Diganti' : 'Dihapus') .
+                ' oleh ' .
+                ($ba->pengarsip->username ?? '-') .
+                ', ' .
+                $ba->deleted_at->format('d M Y H:i')
+            : null;
 
         // Tombol Print: semua BA sesuai filter yang sedang aktif (semua halaman)
         $printUrl =
@@ -40,8 +55,10 @@
             'judul' => 'Berita Acara Hull ' . ($ba->project->hull_no ?? '-'),
             'status' => $ba->status,
             'keterangan' => $ba->keterangan,
-            'hull' => $ba->project->hull_no ?? '-',
-            'ukuran' => $ba->project->ukuran_kapal ?? '-',
+            // "Ft" hanya ditambahkan kalau ukurannya angka
+            'ukuran' => is_numeric($ba->project->ukuran_kapal ?? null)
+                ? $ba->project->ukuran_kapal . ' Ft'
+                : $ba->project->ukuran_kapal ?? '-',
             'jenisKapal' => $ba->project->jenisKapal->nama_jenis_kapal ?? '-',
             'lokasi' => $lokasis->firstWhere('id', $ba->project->lokasi_id)?->nama_lokasi ?? '-',
             'panel' => $ba->panel->nama_panel ?? 'Semua panel',
@@ -63,7 +80,16 @@
                         ]),
                     ),
             ),
-            'materials' => $materialsOf($ba)->map(fn($m) => ['code' => $m->item_code, 'desc' => $m->deskripsi])->all(),
+            'materials' => $materialsOf($ba)
+                ->map(fn($m) => ['id' => (string) $m->id, 'code' => $m->item_code, 'desc' => $m->deskripsi])
+                ->all(),
+            // Riwayat: arsip null = BA masih aktif
+            'arsip' => $ba->labelArsip(),
+            'arsipInfo' => $arsipInfo($ba),
+            'pengganti' => $ba->pengganti ? url('/berita-acara?ba=' . $ba->pengganti->id) : null,
+            'pendahulu' => $ba->pendahulu ? url('/berita-acara?ba=' . $ba->pendahulu->id) : null,
+            'projectId' => $ba->project_id,
+            'panelId' => $ba->panel_id,
         ];
 
         $items = $list->getCollection();
@@ -74,6 +100,32 @@
     @endphp
 
     <style>
+        /* Link kecil "Buka BA" di kolom File: biru + garis bawah, tanpa background */
+        .ba-buka {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+            color: #1d4ed8;
+            font-size: 11px;
+            line-height: 1.1;
+            cursor: pointer;
+        }
+
+        .ba-buka i {
+            font-size: 13px;
+            line-height: 1;
+        }
+
+        .ba-buka span {
+            text-decoration: underline;
+            text-underline-offset: 2px;
+        }
+
+        .ba-buka:hover {
+            color: #1e3a8a;
+        }
+
         .ba-filter {
             display: flex;
             flex-wrap: wrap;
@@ -132,16 +184,31 @@
                     </a>
                 @endif
 
+                {{-- Log Activity: siapa menambah / mengubah / menghapus BA --}}
+                @include('log-activity._tombol', ['modul' => 'Berita Acara'])
+
                 {{-- Buka modal Buat BA; hull ikut filter yang sedang dipilih --}}
                 <button type="button" @click="$dispatch('buat-ba', { project: {{ $projectId ?? 'null' }} })"
-                    class="{{ $list->isEmpty() ? 'col-span-2' : '' }} inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-700">
+                    class="{{ $list->isEmpty() ? '' : 'col-span-2' }} inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-slate-700">
                     <i class="bi bi-plus-lg"></i> Buat BA
                 </button>
             </div>
         </div>
 
+        {{-- Tab: BA aktif / Riwayat (BA yang sudah dihapus atau diganti) --}}
+        <div class="mb-4 flex gap-2 border-b border-slate-200">
+            @foreach ([[false, 'Aktif'], [true, 'Riwayat']] as [$r, $label])
+                <a href="{{ $tabUrl($r) }}" class="px-3 py-2 text-sm font-semibold"
+                    style="margin-bottom:-1px; border-bottom:2px solid {{ $riwayat === $r ? '#0f172a' : 'transparent' }}; color:{{ $riwayat === $r ? '#0f172a' : '#64748b' }};">
+                    {{ $label }}</a>
+            @endforeach
+        </div>
+
         {{-- Filter: Lokasi -> Jenis Kapal -> Hull -> Panel -> Jenis BA -> Reset --}}
         <form method="GET" action="{{ url('/berita-acara') }}" class="ba-filter mb-4">
+            @if ($riwayat)
+                <input type="hidden" name="tampil" value="riwayat">
+            @endif
             <div class="{{ $cell }}">
                 <select name="lokasi" aria-label="Lokasi" onchange="this.form.project.value=''; this.form.submit()"
                     class="{{ $ctl }}">
@@ -191,7 +258,7 @@
                 </select>
             </div>
 
-            <a href="{{ url('/berita-acara') }}"
+            <a href="{{ url('/berita-acara') . ($riwayat ? '?tampil=riwayat' : '') }}"
                 class="{{ $cell }} inline-flex h-9 items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors {{ $filtered ? 'border-red-200 text-red-600 hover:bg-red-50' : 'border-slate-300 text-slate-500 hover:bg-slate-100' }}">
                 Reset
             </a>
@@ -215,8 +282,9 @@
         @if ($list->isEmpty())
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
                 <p class="text-sm text-slate-400">
-                    {{ $filtered ? 'Tidak ada BA yang cocok dengan filter.' : 'Belum ada Berita Acara.' }}</p>
-                @unless ($filtered)
+                    {{ $filtered ? 'Tidak ada BA yang cocok dengan filter.' : ($riwayat ? 'Belum ada BA yang dihapus atau diganti.' : 'Belum ada Berita Acara.') }}
+                </p>
+                @unless ($filtered || $riwayat)
                     <button type="button" @click="$dispatch('buat-ba', {})"
                         class="mt-2 inline-block text-sm font-medium text-slate-900 underline">Buat BA pertama</button>
                 @endunless
@@ -237,6 +305,10 @@
                                 <span class="shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold uppercase"
                                     style="{{ $statStyle[$ba->status] ?? '' }}">{{ $ba->status }}</span>
                             </div>
+
+                            @if ($ba->trashed())
+                                <p class="mt-1 text-xs text-slate-500">{{ $arsipInfo($ba) }}</p>
+                            @endif
 
                             {{-- Material (1 BA bisa banyak material) --}}
                             <p class="mt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
@@ -314,6 +386,10 @@
                                 <td class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-center align-top">
                                     <span class="inline-block rounded px-2 py-0.5 text-[11px] font-bold uppercase"
                                         style="{{ $statStyle[$ba->status] ?? '' }}">{{ $ba->status }}</span>
+                                    @if ($ba->trashed())
+                                        <div class="mt-1 text-xs text-slate-500" title="{{ $arsipInfo($ba) }}">
+                                            {{ $ba->diganti_oleh_id ? 'Diganti' : 'Dihapus' }}</div>
+                                    @endif
                                 </td>
                                 <td class="border-b border-slate-100 px-4 py-2.5 align-top text-slate-700">
                                     {{ \Illuminate\Support\Str::limit($ba->keterangan, 100) }}</td>
@@ -322,9 +398,11 @@
                                     {{ $ba->creator->username ?? '-' }}</td>
                                 <td @click.stop
                                     class="whitespace-nowrap border-b border-slate-100 px-4 py-2.5 text-center align-top text-xs font-semibold">
-                                    <a href="{{ $ba->fileUrl() }}" target="_blank" title="Buka PDF"
-                                        class="text-slate-700 hover:underline"><i class="bi bi-file-earmark-pdf"></i>
-                                        PDF</a>
+                                    <a href="{{ $ba->fileUrl() }}" target="_blank" title="Buka file PDF BA"
+                                        class="ba-buka">
+                                        <i class="bi bi-file-earmark-pdf"></i>
+                                        <span>Buka BA</span>
+                                    </a>
                                 </td>
                             </tr>
                         @endforeach
@@ -361,11 +439,26 @@
 
                     {{-- Isi --}}
                     <div class="space-y-4 overflow-y-auto px-4 py-4">
+                        {{-- Info riwayat --}}
+                        <div x-show="cur.arsip || cur.pendahulu"
+                            class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                            <p x-show="cur.arsip">
+                                <span x-text="cur.arsipInfo"></span>
+                                <a x-show="cur.pengganti" :href="cur.pengganti"
+                                    class="font-semibold text-slate-900 underline">Lihat BA penggantinya</a>
+                            </p>
+                            <p x-show="!cur.arsip && cur.pendahulu">
+                                BA ini hasil update.
+                                <a :href="cur.pendahulu" class="font-semibold text-slate-900 underline">Lihat BA
+                                    sebelumnya</a>
+                            </p>
+                        </div>
+
                         <dl class="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
                             <div class="min-w-0">
-                                <dt class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Hull</dt>
-                                <dd class="mt-0.5 break-words font-medium text-slate-900"
-                                    x-text="cur.hull + ' (' + cur.ukuran + ' Ft)'"></dd>
+                                <dt class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Ukuran Kapal
+                                </dt>
+                                <dd class="mt-0.5 break-words font-medium text-slate-900" x-text="cur.ukuran"></dd>
                             </div>
                             <div class="min-w-0">
                                 <dt class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Jenis Kapal
@@ -389,9 +482,8 @@
                         </div>
 
                         <div class="overflow-hidden rounded-lg border border-slate-200">
-                            <div class="flex items-center justify-between bg-slate-50 px-3 py-2">
+                            <div class="bg-slate-50 px-3 py-2">
                                 <p class="text-[11px] font-semibold uppercase tracking-wide text-slate-600">Material</p>
-                                <p class="text-xs text-slate-500" x-text="cur.materials.length + ' item'"></p>
                             </div>
                             <ul class="max-h-56 divide-y divide-slate-100 overflow-y-auto">
                                 <template x-for="(m, i) in cur.materials" :key="i">
@@ -427,64 +519,115 @@
                             </a>
                         </div>
 
-                        @if ($isSuperadmin)
-                            <form method="POST" :action="cur.hapus"
-                                onsubmit="return confirm('Hapus BA ini beserta file PDF-nya? Tindakan ini tidak bisa dibatalkan.')"
-                                class="text-right">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit"
+                        {{-- BA di Riwayat hanya bisa dilihat --}}
+                        <div x-show="!cur.arsip" class="flex items-center justify-between gap-2">
+                            <button type="button" @click="update()"
+                                class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100">
+                                <i class="bi bi-pencil"></i> Update BA
+                            </button>
+                            @if ($isSuperadmin)
+                                <button type="button" @click="$refs.hapusDialog.showModal()"
                                     class="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50">
                                     <i class="bi bi-trash"></i> Hapus BA
                                 </button>
-                            </form>
-                        @endif
+                            @endif
+                        </div>
                     </div>
                 </div>
             </template>
         </dialog>
-    </div>
 
-    {{-- Modal Buat Berita Acara (setelah simpan, popup detail BA baru langsung terbuka) --}}
-    @include('berita-acara._modal', ['after' => 'detail'])
+        @if ($isSuperadmin)
+            {{-- Konfirmasi hapus: hanya bisa ditutup lewat tombol Batal / Ya, hapus --}}
+            <dialog x-ref="hapusDialog" closedby="none"
+                @cancel.prevent @keydown.escape.prevent
+                class="rounded-xl p-0 shadow-xl backdrop:bg-black/40"
+                style="border:0; position:fixed; top:50%; left:50%; margin:0; transform:translate(-50%,-50%); width:calc(100% - 2rem); max-width:24rem;">
+                <form method="POST" :action="cur ? cur.hapus : ''" @submit="$refs.hapusTombol.disabled = true"
+                    class="p-5 text-center">
+                    @csrf
+                    @method('DELETE')
+                    <div class="mx-auto grid place-items-center rounded-full bg-red-50 text-red-600"
+                        style="width:3rem; height:3rem; font-size:1.5rem;">
+                        <i class="bi bi-trash"></i>
+                    </div>
+                    <h3 class="mt-3 text-base font-semibold text-slate-900">Hapus Berita Acara ini?</h3>
+                    <p class="mt-1 break-words text-sm font-medium text-slate-700" x-text="cur ? cur.judul : ''"></p>
+                    <p class="mt-1 text-sm text-slate-500">
+                        Material di BA ini jadi tidak punya BA lagi di Summary dan Breakdown. BA dan PDF-nya tetap bisa
+                        dilihat di tab Riwayat.
+                    </p>
+                    <div class="mt-5 grid grid-cols-2 gap-2">
+                        <button type="button" @click="$refs.hapusDialog.close()"
+                            class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+                            Batal
+                        </button>
+                        <button type="submit" x-ref="hapusTombol"
+                            class="rounded-lg px-4 py-2.5 text-sm font-semibold text-white" style="background:#dc2626;">
+                            Ya, hapus
+                        </button>
+                    </div>
+                </form>
+            </dialog> @endif
+                </div>
 
-    <script>
-        function baPopup(data, openId) {
-            return {
-                data: data,
-                cur: null,
-                statStyle: {
-                    'BOROS': 'background:#dc2626;color:#fff;',
-                    'KURANG REQ': 'background:#fde047;color:#0f172a;',
-                },
+                {{-- Modal Buat Berita Acara (setelah simpan, popup detail BA baru langsung terbuka) --}}
+                @include('berita-acara._modal', ['after' => 'detail'])
 
-                init() {
-                    // Dibuka otomatis kalau ada ?ba=ID (setelah simpan, atau dari link Summary/Breakdown)
-                    if (openId && this.data[openId]) {
-                        this.$nextTick(() => this.open(openId));
+                <script>
+                    function baPopup(data, openId) {
+                        return {
+                            data: data,
+                            cur: null,
+                            statStyle: {
+                                'BOROS': 'background:#dc2626;color:#fff;',
+                                'KURANG REQ': 'background:#fde047;color:#0f172a;',
+                            },
+
+                            init() {
+                                // Dibuka otomatis kalau ada ?ba=ID (setelah simpan, atau dari link Summary/Breakdown)
+                                if (openId && this.data[openId]) {
+                                    this.$nextTick(() => this.open(openId));
+                                }
+                            },
+
+                            open(id) {
+                                this.cur = this.data[id] || null;
+                                if (this.cur && !this.$refs.dlg.open) {
+                                    this.$nextTick(() => this.$refs.dlg.showModal());
+                                }
+                            },
+
+                            close() {
+                                this.$refs.dlg.close();
+                            },
+
+                            // Buka modal Buat BA dalam mode Update, terisi data BA ini
+                            update() {
+                                const c = this.cur;
+                                this.close();
+                                this.$dispatch('buat-ba', {
+                                    project: c.projectId,
+                                    ganti: {
+                                        id: c.id,
+                                        status: c.status,
+                                        keterangan: c.keterangan,
+                                        fileName: c.fileName,
+                                        panel: c.panelId,
+                                        materials: c.materials,
+                                    },
+                                });
+                            },
+
+                            // Parameter ?ba dibuang dari alamat supaya refresh tidak membuka popup lagi
+                            onClosed() {
+                                const u = new URL(window.location.href);
+                                if (u.searchParams.has('ba')) {
+                                    u.searchParams.delete('ba');
+                                    window.history.replaceState(null, '', u.pathname + u.search);
+                                }
+                            },
+                        };
                     }
-                },
-
-                open(id) {
-                    this.cur = this.data[id] || null;
-                    if (this.cur && !this.$refs.dlg.open) {
-                        this.$nextTick(() => this.$refs.dlg.showModal());
-                    }
-                },
-
-                close() {
-                    this.$refs.dlg.close();
-                },
-
-                // Parameter ?ba dibuang dari alamat supaya refresh tidak membuka popup lagi
-                onClosed() {
-                    const u = new URL(window.location.href);
-                    if (u.searchParams.has('ba')) {
-                        u.searchParams.delete('ba');
-                        window.history.replaceState(null, '', u.pathname + u.search);
-                    }
-                },
-            };
-        }
-    </script>
-@endsection
+                </script>
+            @endsection

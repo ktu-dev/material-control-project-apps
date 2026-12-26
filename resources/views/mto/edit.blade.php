@@ -1,10 +1,9 @@
 @extends('layouts.app')
 
-@section('title', 'Edit MTO Rev ' . $revision->revisi)
+@section('title', 'Edit MTO ' . $jenisNama . ' Rev ' . $revision->revisi)
 
 @section('content')
     @php
-        $isSuper = auth()->user()->role === 'superadmin';
         $isActual = $revision->tipe === 'actual';
         $backUrl =
             url($isActual ? '/mto/actual' : '/mto/breakdown') .
@@ -15,15 +14,12 @@
             ->values();
         $oldItems = old('items_json') ? json_decode(old('items_json'), true) : null;
         $startItems = $oldItems ?? $items; // $items: [{material_id, panel_id, jenis_mto_id, qty_mto}]
-        $locked = $pending && !$isSuper;
-        $jenisList = $jenisMtos->map(fn($j) => ['id' => (string) $j->id, 'nama' => $j->nama_jenis_mto])->values();
 
         // Kelas kolom per baris:
-        // Actual    : Material, Jenis, Qty
-        // Breakdown : Material, Jenis, Panel, Qty Plan, Qty
-        $colMaterial = $isActual ? 'col-span-12 md:col-span-6' : 'col-span-12 md:col-span-3';
-        $colJenis = $isActual ? 'col-span-8 md:col-span-3' : 'col-span-6 md:col-span-2';
-        $colQty = $isActual ? 'col-span-3 md:col-span-2' : 'col-span-6 md:col-span-2';
+        // Actual    : Material, Qty
+        // Breakdown : Material, Panel, Qty Plan, Qty
+        $colMaterial = $isActual ? 'col-span-12 md:col-span-9' : 'col-span-12 md:col-span-5';
+        $colQty = $isActual ? 'col-span-11 md:col-span-2' : 'col-span-6 md:col-span-2';
     @endphp
 
     <div class="mb-5">
@@ -31,20 +27,18 @@
             <i class="bi bi-arrow-left"></i> Kembali
         </a>
         <h1 class="mt-2 text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
-            Edit MTO {{ $isActual ? 'Actual' : 'Breakdown' }} Rev {{ $revision->revisi }}
+            Edit MTO {{ $isActual ? 'Plan' : 'Breakdown' }} {{ $jenisNama }} Rev {{ $revision->revisi }}
         </h1>
         <p class="mt-1 text-sm text-slate-500">
-            @if ($isSuper)
-                Perubahan langsung tersimpan.
-            @else
-                Perubahan tidak langsung berlaku. Harus disetujui superadmin dulu.
-            @endif
+            Perubahan langsung tersimpan di Rev {{ $revision->revisi }}, tanpa approval. Item bisa ditambah bertahap:
+            simpan dulu, nanti edit lagi.
         </p>
     </div>
 
-    @if ($locked)
+    @if ($pending)
         <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            Revisi ini masih punya pengajuan perubahan yang menunggu approval. Pengajuan baru belum bisa dikirim.
+            Revisi ini masih punya pengajuan lama yang belum disetujui superadmin, dan isinya belum masuk ke daftar di
+            bawah. Kalau Anda menyimpan sekarang, pengajuan lama itu otomatis ditutup.
         </div>
     @endif
 
@@ -61,20 +55,21 @@
     <form x-data="mtoEdit({
         old: @js($startItems),
         materials: @js($materialList),
-        jenisList: @js($jenisList),
         actual: @js($isActual ? null : $actual),
         isActual: @js($isActual),
         blokir: @js((bool) ($blokirMelebihi ?? false)),
     })" method="POST" action="{{ url('/mto/revisions/' . $revision->id . '/edit') }}"
         @submit="beforeSubmit($event)" @scroll.window.capture="tutupSemua($event)" @resize.window="tutupSemua()"
-        class="space-y-4">
+        @pageshow.window="menyimpan = false" class="space-y-4">
         @csrf
         <input type="hidden" name="items_json" x-ref="itemsJson">
+        <input type="hidden" name="versi" value="{{ $versi }}" autocomplete="off">
         <button type="submit" class="sr-only" tabindex="-1" aria-hidden="true">Kirim</button>
 
         <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <p class="text-sm font-semibold text-slate-900">
-                Hull {{ $project->hull_no }} &middot; {{ $project->ukuran_kapal }} Ft
+                Hull {{ $project->hull_no }} &middot; {{ $project->ukuran_kapal }} Ft &middot; Jenis MTO
+                {{ $jenisNama }}
             </p>
             <p class="mt-0.5 text-sm text-slate-500">
                 Rev {{ $revision->revisi }}
@@ -85,23 +80,34 @@
                     &middot; <span class="font-medium text-emerald-600">Revisi aktif</span>
                 @endif
             </p>
-            @if (!$isActual && !empty($actualRev))
+            @if (!$isActual && !is_null($actualRev))
                 <p
                     class="mt-2 inline-flex items-center gap-1.5 rounded-full bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700">
-                    <i class="bi bi-link-45deg"></i> Mengikuti MTO Plan Rev {{ $actualRev }} (aktif)
+                    <i class="bi bi-link-45deg"></i> Mengikuti MTO Plan {{ $jenisNama }} Rev {{ $actualRev }}
+                    (aktif)
+                </p>
+            @elseif (!$isActual)
+                <p class="mt-2 text-xs font-semibold text-amber-700">
+                    Belum ada MTO Plan {{ $jenisNama }} yang aktif. Aktifkan MTO Plan dulu sebelum mengedit Breakdown.
                 </p>
             @endif
         </div>
 
-        {{-- Melebihi Qty Plan (Breakdown, per jenis + material) --}}
+        {{-- Melebihi Qty Plan (Breakdown, per material) --}}
         <div x-show="overTotal > 0" x-cloak class="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700">
-            <p class="font-semibold" x-text="overTotal + ' baris (jenis + material) melebihi Qty Plan:'"></p>
+            <p class="font-semibold"><span x-text="overTotal"></span> baris melebihi Qty Plan:</p>
             <template x-for="o in overList" :key="o.key">
-                <p x-text="o.code + ' (' + o.jenis + ') melebihi Qty Plan: plan ' + o.actual + ', breakdown ' + o.total">
+                <p>
+                    <span class="font-semibold" x-text="o.code"></span>: plan <span x-text="o.actual"></span>, breakdown
+                    <span x-text="o.total"></span>
                 </p>
             </template>
-            <p x-show="overTotal > overList.length" class="mt-1 text-xs"
-                x-text="'dan ' + (overTotal - overList.length) + ' lainnya (baris ditandai merah)'"></p>
+            <p x-show="overTotal > overList.length" class="mt-1 text-xs">
+                dan <span x-text="overTotal - overList.length"></span> lainnya, barisnya ditandai merah
+            </p>
+            @unless ($blokirMelebihi ?? false)
+                <p class="mt-1 text-xs">Ini hanya peringatan, perubahan tetap bisa disimpan.</p>
+            @endunless
         </div>
 
         <div class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -109,8 +115,7 @@
             @unless ($isActual)
                 <div
                     class="hidden grid-cols-12 gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 md:grid">
-                    <div class="col-span-3">Material</div>
-                    <div class="col-span-2">Jenis MTO</div>
+                    <div class="col-span-5">Material</div>
                     <div class="col-span-2">Panel</div>
                     <div class="col-span-2 text-right">Qty Plan</div>
                     <div class="col-span-2 text-right">Qty</div>
@@ -169,44 +174,9 @@
                             </div>
                         </div>
 
-                        @if ($isActual)
-                            {{-- Jenis MTO (Actual): bebas pilih semua jenis --}}
-                            <div class="{{ $colJenis }}">
-                                <label
-                                    class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis</label>
-                                <select x-model="row.jenis_mto_id" @change="row.err = false" aria-label="Jenis MTO"
-                                    :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
-                                    class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20">
-                                    <option value="">Pilih jenis</option>
-                                    <template x-for="j in jenisList" :key="j.id">
-                                        <option :value="j.id" x-text="j.nama"
-                                            :selected="row.jenis_mto_id === j.id">
-                                        </option>
-                                    </template>
-                                </select>
-                            </div>
-                        @else
-                            {{-- Jenis MTO (Breakdown): hanya jenis yang memuat material ini di MTO Plan aktif --}}
-                            <div class="{{ $colJenis }}">
-                                <label
-                                    class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Jenis
-                                    MTO</label>
-                                <select x-model="row.jenis_mto_id" @change="row.err = false; cekPanel(row)"
-                                    :disabled="!row.material_id" aria-label="Jenis MTO"
-                                    :class="row.err && !row.jenis_mto_id ? 'border-red-400' : 'border-slate-300'"
-                                    class="block w-full rounded-lg border bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">
-                                    <option value="" x-text="row.material_id ? 'Pilih jenis' : 'Pilih material dulu'">
-                                    </option>
-                                    <template x-for="j in jenisOptions(row)" :key="j.id">
-                                        <option :value="j.id" x-text="j.nama"
-                                            :selected="row.jenis_mto_id === j.id">
-                                        </option>
-                                    </template>
-                                </select>
-                            </div>
-
+                        @unless ($isActual)
                             {{-- Panel (hanya Breakdown) --}}
-                            <div class="col-span-6 md:col-span-2">
+                            <div class="col-span-12 md:col-span-2">
                                 <label
                                     class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Panel</label>
                                 <select x-model="row.panel_id"
@@ -221,7 +191,7 @@
                                 </select>
                             </div>
 
-                            {{-- Qty plan: sisa Actual jenis + material ini (semua panel) --}}
+                            {{-- Qty plan: sisa Plan material ini (semua panel) --}}
                             <div class="col-span-5 md:col-span-2">
                                 <label
                                     class="mb-0.5 block text-[10px] font-semibold uppercase tracking-wider text-slate-400 md:hidden">Qty
@@ -229,10 +199,10 @@
                                 <div class="flex h-[38px] items-center justify-end rounded-lg border px-2.5 text-sm font-semibold"
                                     :class="isOver(row) ? 'border-red-300 bg-red-50 text-red-600' :
                                         'border-slate-200 bg-slate-50 text-slate-600'"
-                                    :title="(row.material_id && row.jenis_mto_id) ? 'Actual ' + actualOf(row): ''"
-                                    x-text="(row.material_id && row.jenis_mto_id) ? sisaOf(row) : '-'"></div>
+                                    :title="row.material_id ? 'Plan ' + actualOf(row) : ''"
+                                    x-text="row.material_id ? sisaOf(row) : '-'"></div>
                             </div>
-                        @endif
+                        @endunless
 
                         <div class="{{ $colQty }}">
                             <label
@@ -269,9 +239,9 @@
         <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
             <a href="{{ $backUrl }}"
                 class="w-full rounded-lg px-4 py-2.5 text-center text-sm font-medium text-slate-600 hover:bg-slate-100 sm:w-auto">Batal</a>
-            <button type="submit" @disabled($locked)
+            <button type="submit" :disabled="menyimpan"
                 class="w-full rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto">
-                {{ $isSuper ? 'Simpan Perubahan' : 'Ajukan Perubahan' }}
+                Simpan Perubahan
             </button>
         </div>
     </form>
@@ -280,7 +250,6 @@
         function mtoEdit({
             old,
             materials,
-            jenisList,
             actual,
             isActual,
             blokir
@@ -296,49 +265,27 @@
                 idByLabel[m.label] = m.id;
                 idByCode[m.code] = m.id;
             });
-            const jenisById = Object.fromEntries(jenisList.map(j => [j.id, j]));
 
-            // Kunci total: jenis + material (Actual: batas dobel per jenis; Breakdown: batas qty per jenis + material)
-            const kunci = r => r.jenis_mto_id + '-' + r.material_id;
-
-            // Breakdown: Qty Plan per "jenis-material" dan daftar jenis per material (dari MTO Actual aktif)
-            const actualJM = {};
-            const matJenis = {};
-            if (!isActual && actual) {
-                for (const j in actual) {
-                    for (const m in actual[j]) {
-                        actualJM[j + '-' + m] = Number(actual[j][m]);
-                        (matJenis[m] ??= []).push(j);
-                    }
-                }
-            }
-
-            // Pool material: Actual = semua material, Breakdown = material yang ada di Actual aktif (jenis apa pun)
+            // Pool material: Plan = semua material, Breakdown = material yang ada di Plan aktif jenis ini
+            // actual = {material_id: qty Plan}
             let poolCache = null;
             const poolAll = () => {
                 if (isActual) return materials;
                 if (!actual) return [];
-                return poolCache ??= materials.filter(m => matJenis[m.id] !== undefined);
+                return poolCache ??= materials.filter(m => actual[m.id] !== undefined);
             };
 
-            // Breakdown: jenis kosong/tidak valid diisi otomatis kalau materialnya hanya ada di satu jenis;
-            // baris dengan material + jenis + panel sama dijumlahkan
+            // Breakdown: baris dengan material + panel sama dijumlahkan
             const rapikanLama = list => {
                 if (isActual) return list;
                 const m = new Map();
                 list.forEach(i => {
-                    const mid = String(i.material_id ?? '');
-                    const ids = matJenis[mid] || [];
-                    let jid = String(i.jenis_mto_id ?? '');
-                    if (!ids.includes(jid)) jid = ids.length === 1 ? ids[0] : '';
-
-                    const k = mid + '-' + jid + '-' + String(i.panel_id ?? '');
+                    const k = String(i.material_id ?? '') + '-' + String(i.panel_id ?? '');
                     if (m.has(k)) {
                         m.get(k).qty_mto = Number(m.get(k).qty_mto || 0) + Number(i.qty_mto || 0);
                     } else {
                         m.set(k, {
-                            ...i,
-                            jenis_mto_id: jid
+                            ...i
                         });
                     }
                 });
@@ -352,7 +299,6 @@
                     material_id: id,
                     mat_label: id && byId[id] ? byId[id].label : '',
                     panel_id: String(o.panel_id ?? ''),
-                    jenis_mto_id: String(o.jenis_mto_id ?? ''),
                     qty_mto: (o.qty_mto === undefined || o.qty_mto === null || o.qty_mto === '') ? '' : Math.round(
                         Number(o.qty_mto)),
                     err: false,
@@ -366,9 +312,9 @@
             return {
                 isActual,
                 actual,
-                jenisList,
                 rows: rapikanLama(old && old.length ? old : [{}]).map(newRow),
                 formError: '',
+                menyimpan: false,
                 totals: {},
                 overList: [],
                 overTotal: 0,
@@ -378,32 +324,18 @@
                     this.hitung();
                 },
 
-                // Breakdown: jenis yang boleh dipilih untuk material di baris ini
-                jenisOptions(row) {
-                    const ids = matJenis[row.material_id] || [];
-                    return jenisList.filter(j => ids.includes(j.id));
-                },
-                // Breakdown: jenis otomatis kalau materialnya hanya ada di satu jenis; tidak valid -> dikosongkan
-                autoJenis(row) {
-                    if (isActual) return;
-                    const ids = matJenis[row.material_id] || [];
-                    if (!ids.includes(row.jenis_mto_id)) {
-                        row.jenis_mto_id = ids.length === 1 ? ids[0] : '';
-                    }
-                },
-                // Qty Plan jenis + material ini
+                // Qty Plan material ini
                 actualOf(r) {
-                    return isActual ? 0 : (actualJM[kunci(r)] || 0);
+                    return isActual ? 0 : Number(actual?.[r.material_id] ?? 0);
                 },
-                // Sisa = Qty Plan dikurangi total semua baris dengan jenis + material yang sama (semua panel)
+                // Sisa = Qty Plan dikurangi total semua baris dengan material yang sama (semua panel)
                 sisaOf(r) {
-                    return this.actualOf(r) - (this.totals[kunci(r)] || 0);
+                    return this.actualOf(r) - (this.totals[r.material_id] || 0);
                 },
-                // Breakdown: panel sudah dipakai kombinasi material + jenis yang sama di baris lain
+                // Breakdown: panel sudah dipakai material yang sama di baris lain
                 panelDipakai(row, pid) {
-                    return !isActual && !!row.material_id && !!row.jenis_mto_id && this.rows.some(r => r !== row &&
-                        r.material_id === row.material_id && r.jenis_mto_id === row.jenis_mto_id &&
-                        r.panel_id === pid);
+                    return !isActual && !!row.material_id && this.rows.some(r => r !== row &&
+                        r.material_id === row.material_id && r.panel_id === pid);
                 },
                 cekPanel(row) {
                     if (row.panel_id && this.panelDipakai(row, row.panel_id)) row.panel_id = '';
@@ -411,27 +343,26 @@
                 isQtyOk(q) {
                     return q !== '' && q !== null && Number.isInteger(q) && q >= 0;
                 },
-                // Jenis dan panel terisi otomatis dari baris sebelumnya, jadi tidak dihitung untuk menilai baris kosong
+                // Panel terisi otomatis dari baris sebelumnya, jadi tidak dihitung untuk menilai baris kosong
                 isBlank(r) {
                     return !r.material_id && !r.mat_label && (r.qty_mto === '' || r.qty_mto === null);
                 },
                 isComplete(r) {
-                    return r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto) && (isActual || r.panel_id);
+                    return r.material_id && this.isQtyOk(r.qty_mto) && (isActual || r.panel_id);
                 },
                 filledRows() {
                     return this.rows.filter(r => !this.isBlank(r));
                 },
-                // Actual: material yang sama tidak boleh dobel di jenis yang sama
+                // Plan: satu material hanya boleh satu baris
                 dipakai(id, row) {
-                    return !!row.jenis_mto_id && this.rows.some(r => r !== row && r.material_id === id && r
-                        .jenis_mto_id === row.jenis_mto_id);
+                    return this.rows.some(r => r !== row && r.material_id === id);
                 },
 
                 hitung() {
                     const t = {};
                     for (const r of this.rows) {
-                        if (r.material_id && r.jenis_mto_id && this.isQtyOk(r.qty_mto)) {
-                            const k = kunci(r);
+                        if (r.material_id && this.isQtyOk(r.qty_mto)) {
+                            const k = r.material_id;
                             t[k] = (t[k] || 0) + r.qty_mto;
                         }
                     }
@@ -439,15 +370,13 @@
                     let total = 0;
                     if (!isActual && actual) {
                         for (const k in t) {
-                            const a = actualJM[k] || 0;
+                            const a = Number(actual[k] ?? 0);
                             if (t[k] > a) {
                                 total++;
                                 if (over.length < 10) {
-                                    const [jid, mid] = k.split('-');
                                     over.push({
                                         key: k,
-                                        code: byId[mid]?.code ?? mid,
-                                        jenis: jenisById[jid]?.nama ?? '-',
+                                        code: byId[k]?.code ?? k,
                                         total: t[k],
                                         actual: a
                                     });
@@ -460,8 +389,8 @@
                     this.overTotal = total;
                 },
                 isOver(r) {
-                    if (isActual || !actual || !r.material_id || !r.jenis_mto_id) return false;
-                    return (this.totals[kunci(r)] || 0) > this.actualOf(r);
+                    if (isActual || !actual || !r.material_id) return false;
+                    return (this.totals[r.material_id] || 0) > this.actualOf(r);
                 },
 
                 cari(q, row) {
@@ -502,7 +431,6 @@
                     row.mat_label = teks;
                     const id = idByLabel[teks] ?? idByCode[teks.trim()] ?? '';
                     row.material_id = (id && poolAll().some(m => m.id === id)) ? id : '';
-                    this.autoJenis(row);
                     this.cekPanel(row);
                     row.list = this.cari(teks, row);
                     row.hi = 0;
@@ -515,7 +443,6 @@
                     row.mat_label = m.label;
                     row.err = false;
                     row.open = false;
-                    this.autoJenis(row);
                     this.cekPanel(row);
                     this.hitung();
                 },
@@ -547,9 +474,8 @@
 
                 addRow() {
                     const last = this.rows[this.rows.length - 1];
-                    // Actual: jenis baris sebelumnya dipakai lagi. Breakdown: jenis mengikuti material, jadi kosong
+                    // Panel baris sebelumnya dipakai lagi
                     const row = newRow({
-                        jenis_mto_id: isActual ? (last?.jenis_mto_id ?? '') : '',
                         panel_id: last?.panel_id ?? ''
                     });
                     this.rows.push(row);
@@ -569,6 +495,12 @@
                 },
 
                 beforeSubmit(e) {
+                    // Cegah klik ganda
+                    if (this.menyimpan) {
+                        e.preventDefault();
+                        return;
+                    }
+
                     this.formError = '';
                     this.rows.forEach(r => r.err = false);
                     const filled = this.filledRows();
@@ -582,21 +514,19 @@
                         e.preventDefault();
                         bad.forEach(r => r.err = true);
                         this.formError = isActual ?
-                            'Ada baris yang belum lengkap (jenis, material, qty) atau qty bukan bilangan bulat.' :
-                            'Ada baris yang belum lengkap (material, jenis MTO, panel, qty) atau qty bukan bilangan bulat.';
+                            'Ada baris yang belum lengkap (material, qty) atau qty bukan bilangan bulat.' :
+                            'Ada baris yang belum lengkap (material, panel, qty) atau qty bukan bilangan bulat.';
                         return;
                     }
                     const seen = new Set();
                     for (const r of filled) {
-                        const key = isActual ? r.jenis_mto_id + '-' + r.material_id :
-                            r.material_id + '-' + r.jenis_mto_id + '-' + r.panel_id;
+                        const key = isActual ? r.material_id : r.material_id + '-' + r.panel_id;
                         if (seen.has(key)) {
                             e.preventDefault();
                             r.err = true;
                             this.formError = 'Material ' + byId[r.material_id].code + (isActual ?
-                                ' dipakai lebih dari sekali pada jenis yang sama.' :
-                                ' (' + (jenisById[r.jenis_mto_id]?.nama ?? '-') +
-                                ') di panel yang sama muncul lebih dari sekali.');
+                                ' dipakai lebih dari sekali.' :
+                                ' di panel yang sama muncul lebih dari sekali.');
                             return;
                         }
                         seen.add(key);
@@ -606,13 +536,12 @@
                         this.formError = 'Ada material yang melebihi Qty Plan. Perbaiki baris yang merah.';
                         return;
                     }
+                    this.menyimpan = true;
                     this.$refs.itemsJson.value = JSON.stringify(filled.map(r => isActual ? {
-                        jenis_mto_id: r.jenis_mto_id,
                         material_id: r.material_id,
                         qty_mto: r.qty_mto
                     } : {
                         material_id: r.material_id,
-                        jenis_mto_id: r.jenis_mto_id,
                         panel_id: r.panel_id,
                         qty_mto: r.qty_mto
                     }));

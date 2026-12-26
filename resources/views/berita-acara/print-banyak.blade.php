@@ -353,24 +353,33 @@
 
                         <div class="title">
                             BERITA ACARA<br>
-                            {{ $ba->status }}
+                            REKAPAN / SELISIH PEMAKAIAN MATERIAL
+                            {{-- BA dari Riwayat diberi tanda supaya tidak dikira masih berlaku --}}
+                            @if ($ba->trashed())
+                                <div style="font-size:9pt;margin-top:1mm;">({{ $ba->labelArsip() }}
+                                    {{ $ba->deleted_at->format('d F Y') }})</div>
+                            @endif
                         </div>
 
-                        {{-- Info BA: tanggal, jenis kapal, jenis BA (status), file --}}
+                        {{-- Info BA. Tanggal ada di bagian tanda tangan --}}
                         <table class="meta">
                             <tr>
-                                <td width="14%">Tanggal</td>
-                                <td class="v" width="36%">: {{ $ba->created_at->format('d F Y') }}</td>
+                                <td width="14%">Jenis Kapal</td>
+                                <td class="v" width="40%">:
+                                    {{ $ba->project->jenisKapal->nama_jenis_kapal ?? '-' }}</td>
                                 <td class="gap"></td>
-                                <td width="12%">Jenis BA</td>
-                                <td class="v">: {{ $ba->status }}</td>
+                                <td width="14%">Hull Number</td>
+                                <td class="v">: {{ $ba->project->hull_no ?? '-' }}</td>
                             </tr>
                             <tr>
-                                <td>Jenis Kapal</td>
-                                <td class="v">: {{ $ba->project->jenisKapal->nama_jenis_kapal ?? '-' }}</td>
+                                <td>Ukuran</td>
+                                {{-- "Ft" hanya kalau ukurannya angka --}}
+                                <td class="v">:
+                                    {{ $ba->project->ukuran_kapal ?? '-' }}{{ is_numeric($ba->project->ukuran_kapal ?? null) ? ' Ft' : '' }}
+                                </td>
                                 <td class="gap"></td>
-                                <td>File</td>
-                                <td class="v">: {{ $ba->file_name ?: '-' }}</td>
+                                <td>Jenis BA</td>
+                                <td class="v">: {{ $ba->status }}</td>
                             </tr>
                         </table>
 

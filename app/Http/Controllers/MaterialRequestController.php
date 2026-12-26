@@ -74,6 +74,11 @@ class MaterialRequestController extends Controller
             ->paginate(25)
             ->withQueryString();
 
+        // Material yang sudah punya BA: [project_id => [material_id => BA]]
+        $baMaterial = BeritaAcaraController::perMaterial(
+            $items->getCollection()->pluck('materialRequest.project_id')->filter()->unique()->values()->all()
+        );
+
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
         $panels = Panel::orderBy('nama_panel')->get(['id', 'nama_panel']);
         $material = $materialId ? Material::find($materialId, ['id', 'item_code', 'deskripsi']) : null;
@@ -107,7 +112,8 @@ class MaterialRequestController extends Controller
         return view('material-requests.index', compact(
             'lokasis', 'projects', 'panels', 'items', 'filtered',
             'lokasiId', 'projectId', 'panelId', 'materialId', 'material', 'dari', 'sampai',
-            'pendingIds', 'pendingCount', 'pendingEdits', 'editMaterials', 'editPanels', 'editJenis'
+            'pendingIds', 'pendingCount', 'pendingEdits', 'editMaterials', 'editPanels', 'editJenis',
+            'baMaterial'
         ));
     }
 
@@ -138,13 +144,17 @@ class MaterialRequestController extends Controller
         // Material + jenis yang boleh di-request = isi MTO Actual aktif hull ini
         $jenisMap = $project ? $this->mtoMap((int) $project->id) : [];
         $hasMto = ! empty($jenisMap);
+        $qtyPlan = $project ? $this->qtyPlan((int) $project->id) : [];
         $materials = Material::whereIn('id', array_keys($jenisMap))->orderBy('item_code')
             ->get(['id', 'item_code', 'deskripsi']);
         $jenisList = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
 
+        // Material hull ini yang sudah punya BA, untuk penanda di form
+        $baMaterial = $project ? (BeritaAcaraController::perMaterial([$project->id])[$project->id] ?? []) : [];
+
         return view('material-requests.create', compact(
             'lokasis', 'lokasiId', 'projects', 'project', 'panels', 'materials', 'all',
-            'jenisList', 'jenisMap', 'hasMto'
+            'jenisList', 'jenisMap', 'hasMto', 'qtyPlan', 'baMaterial'
         ));
     }
 
@@ -185,7 +195,7 @@ class MaterialRequestController extends Controller
             ->with('success', 'Request '.$mr->no_invoice.' berhasil dibuat.');
     }
 
-    /* ---------- Edit (superadmin langsung, role lain jadi pengajuan) ---------- */
+    /* ---------- Edit (superadmin, project, production: langsung tersimpan, tanpa approval) ---------- */
 
     public function edit(MaterialRequest $materialRequest): View
     {
@@ -232,6 +242,8 @@ class MaterialRequestController extends Controller
             'pending' => $pending,
             'hasMto' => ! empty($jenisMap),
             'jenisMap' => $jenisMap,
+            'baMaterial' => BeritaAcaraController::perMaterial([$materialRequest->project_id])[$materialRequest->project_id] ?? [],
+            'qtyPlan' => $this->qtyPlan((int) $materialRequest->project_id, (int) $materialRequest->id),
             'panels' => $panels,
             'materials' => Material::whereIn('id', $materialIds)->orderBy('item_code')
                 ->get(['id', 'item_code', 'deskripsi']),
@@ -253,6 +265,7 @@ class MaterialRequestController extends Controller
 
             return redirect($editUrl)->withInput([
                 'tanggal_request' => $request->input('tanggal_request'),
+                'jenis_mto_id' => $request->input('jenis_mto_id'),
                 'items' => $rows->values()->all(),
             ]);
         };
@@ -267,54 +280,52 @@ class MaterialRequestController extends Controller
             return $back($items->push($this->blankRow())->values());
         }
 
-        $data = $this->validateItems($request, $items, (int) $materialRequest->project_id);
+        $data = $this->validateItems($request, $items, (int) $materialRequest->project_id, [], $materialRequest);
         $newItems = $this->normalizeItems($data['items']);
 
-        // Superadmin: langsung diterapkan, pengajuan pending lama otomatis ditutup
-        if (Auth::user()->role === 'superadmin') {
-            DB::transaction(function () use ($materialRequest, $data, $newItems) {
-                $this->applyChanges($materialRequest, $data['tanggal_request'], $newItems);
+        // Langsung tersimpan tanpa approval, siapa pun yang mengedit
+        DB::transaction(function () use ($materialRequest, $data, $newItems) {
+            $mr = MaterialRequest::lockForUpdate()->findOrFail($materialRequest->id);
 
-                MaterialRequestEdit::where('material_request_id', $materialRequest->id)
-                    ->where('status', 'pending')
-                    ->update([
-                        'status' => 'rejected',
-                        'reviewed_by' => Auth::id(),
-                        'reviewed_at' => now(),
-                        'review_note' => 'Ditimpa perubahan langsung oleh superadmin.',
-                    ]);
-            });
+            $oldTanggal = $mr->tanggal_request;
+            $oldItems = RequestItem::where('material_request_id', $mr->id)
+                ->orderBy('id')->get(['material_id', 'panel_id', 'jenis_mto_id', 'qty', 'remark'])->toArray();
 
-            return redirect('/material-requests?project='.$materialRequest->project_id)
-                ->with('success', 'Request '.$materialRequest->no_invoice.' berhasil diperbarui.');
-        }
+            $this->applyChanges($mr, $data['tanggal_request'], $newItems);
 
-        $oldItems = RequestItem::where('material_request_id', $materialRequest->id)
-            ->orderBy('id')->get(['material_id', 'panel_id', 'jenis_mto_id', 'qty', 'remark'])->toArray();
+            // Pengajuan lama yang belum diproses ditutup, supaya tidak menimpa isi yang baru
+            MaterialRequestEdit::where('material_request_id', $mr->id)
+                ->where('status', 'pending')
+                ->update([
+                    'status' => 'rejected',
+                    'reviewed_by' => Auth::id(),
+                    'reviewed_at' => now(),
+                    'review_note' => 'Ditutup karena request diedit langsung.',
+                ]);
 
-        $pending = MaterialRequestEdit::where('material_request_id', $materialRequest->id)
-            ->where('status', 'pending')->exists();
-
-        if ($pending) {
-            return redirect($editUrl)->withInput()->withErrors([
-                'items' => 'Request ini masih punya pengajuan perubahan yang menunggu approval.',
+            // Riwayat perubahan (sebelum dan sesudah) tetap dicatat
+            $riwayat = MaterialRequestEdit::create([
+                'material_request_id' => $mr->id,
+                'requested_by' => Auth::id(),
+                'old_tanggal_request' => $oldTanggal,
+                'old_items' => $oldItems,
+                'tanggal_request' => Carbon::parse($data['tanggal_request']),
+                'items' => $newItems,
             ]);
-        }
 
-        MaterialRequestEdit::create([
-            'material_request_id' => $materialRequest->id,
-            'requested_by' => Auth::id(),
-            'old_tanggal_request' => $materialRequest->tanggal_request,
-            'old_items' => $oldItems,
-            'tanggal_request' => Carbon::parse($data['tanggal_request']),
-            'items' => $newItems,
-        ]);
+            $riwayat->update([
+                'status' => 'approved',
+                'reviewed_by' => Auth::id(),
+                'reviewed_at' => now(),
+                'review_note' => 'Diedit langsung, tanpa approval.',
+            ]);
+        });
 
         return redirect('/material-requests?project='.$materialRequest->project_id)
-            ->with('success', 'Perubahan '.$materialRequest->no_invoice.' diajukan, menunggu approval superadmin.');
+            ->with('success', 'Request '.$materialRequest->no_invoice.' berhasil diperbarui.');
     }
 
-    /* ---------- Approval superadmin (lewat pop up di halaman daftar) ---------- */
+    /* ---------- Approval superadmin (hanya untuk sisa pengajuan lama; edit baru tidak butuh approval) ---------- */
 
     public function approve(MaterialRequestEdit $edit): RedirectResponse
     {
@@ -415,28 +426,56 @@ class MaterialRequestController extends Controller
         abort_unless(in_array(Auth::user()->role, ['superadmin', 'project', 'production']), 403);
     }
 
+    // Subquery id revisi MTO Actual aktif satu hull (satu per jenis MTO)
+    private function revisiAktif(int $projectId)
+    {
+        return MtoRevision::tipe(MtoRevision::ACTUAL)
+            ->where('project_id', $projectId)
+            ->where('is_active', true)
+            ->select('id');
+    }
+
     // Isi MTO Actual aktif satu hull: [material_id => [jenis_mto_id, ...]]
     // Hull tanpa Actual aktif menghasilkan array kosong (tidak ada material yang bisa di-request)
     private function mtoMap(int $projectId): array
     {
-        $revId = MtoRevision::tipe(MtoRevision::ACTUAL)
-            ->where('project_id', $projectId)
-            ->where('is_active', true)
-            ->value('id');
-
-        if (! $revId) {
-            return [];
-        }
-
         $map = [];
 
-        MtoItem::where('mto_revision_id', $revId)
+        // Satu revisi aktif per jenis MTO
+        MtoItem::whereIn('mto_revision_id', $this->revisiAktif($projectId))
             ->get(['material_id', 'jenis_mto_id'])
             ->each(function ($m) use (&$map) {
                 $map[(int) $m->material_id][(int) $m->jenis_mto_id] = true;
             });
 
         return array_map(fn ($jenis) => array_keys($jenis), $map);
+    }
+
+    // Qty Plan (MTO Actual aktif) dan total yang sudah di-request, per material + jenis (semua panel):
+    // ['material_id-jenis_id' => ['plan' => 100, 'req' => 40]]
+    // Saat edit, request yang sedang diedit ($kecualiId) tidak ikut dihitung di 'req'
+    private function qtyPlan(int $projectId, ?int $kecualiId = null): array
+    {
+        $kunci = fn ($r) => (int) $r->material_id.'-'.(int) $r->jenis_mto_id;
+
+        $req = RequestItem::query()
+            ->whereIn('material_request_id', MaterialRequest::where('project_id', $projectId)
+                ->when($kecualiId, fn ($q) => $q->where('id', '!=', $kecualiId))
+                ->select('id'))
+            ->groupBy('material_id', 'jenis_mto_id')
+            ->selectRaw('material_id, jenis_mto_id, SUM(qty) as total')
+            ->get()
+            ->mapWithKeys(fn ($r) => [$kunci($r) => (float) $r->total]);
+
+        return MtoItem::whereIn('mto_revision_id', $this->revisiAktif($projectId))
+            ->groupBy('material_id', 'jenis_mto_id')
+            ->selectRaw('material_id, jenis_mto_id, SUM(qty_mto) as total')
+            ->get()
+            ->mapWithKeys(fn ($r) => [$kunci($r) => [
+                'plan' => (float) $r->total,
+                'req' => $req[$kunci($r)] ?? 0,
+            ]])
+            ->all();
     }
 
     // Pastikan tiap item (material + jenis) memang ada di MTO Actual aktif hull itu
@@ -539,13 +578,26 @@ class MaterialRequestController extends Controller
         ])->all();
     }
 
-    private function validateItems(Request $request, Collection $items, int $projectId, array $extra = []): array
+    private function validateItems(Request $request, Collection $items, int $projectId, array $extra = [], ?MaterialRequest $materialRequest = null): array
     {
+        // Satu request = satu jenis MTO, dipilih sekali di atas lalu dipakai semua item.
+        // Form tanpa pilihan di atas = request lama yang isinya campur jenis: jenis tetap per item
+        $perItem = $materialRequest && ! $request->has('jenis_mto_id');
+
         $request->merge([
-            'items' => $items->reject(fn ($r) => $this->isBlank($r))->values()->all(),
+            'items' => $items->reject(fn ($r) => $this->isBlank($r))
+                ->map(fn ($r) => $perItem ? $r : ['jenis_mto_id' => $request->input('jenis_mto_id')] + $r)
+                ->values()->all(),
         ]);
 
         $jenisTable = (new JenisMto)->getTable();
+
+        if (! $perItem) {
+            $request->validate(['jenis_mto_id' => 'required|exists:'.$jenisTable.',id'], [
+                'jenis_mto_id.required' => 'Pilih jenis MTO terlebih dahulu.',
+                'jenis_mto_id.exists' => 'Jenis MTO tidak valid.',
+            ]);
+        }
 
         $data = $request->validate($extra + [
             'tanggal_request' => 'required|date',
@@ -592,6 +644,7 @@ class MaterialRequestController extends Controller
             ->withInput([
                 'project_id' => $request->input('project_id'),
                 'tanggal_request' => $request->input('tanggal_request'),
+                'jenis_mto_id' => $request->input('jenis_mto_id'),
                 'items' => $items->all(),
             ]);
     }

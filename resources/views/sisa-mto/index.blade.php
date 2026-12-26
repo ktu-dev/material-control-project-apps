@@ -15,10 +15,21 @@
     @endphp
 
     <div class="mx-auto max-w-7xl">
-        <div class="mb-4">
-            <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">Sisa MTO</h1>
-            <p class="text-sm text-slate-500">Sisa atau kurang material per lokasi (MTO Plan aktif dikurangi total
-                request). Pilih hull untuk membatasi hull mana yang ikut dihitung.</p>
+        <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0">
+                <h1 class="text-xl font-semibold text-slate-900 sm:text-2xl">Sisa MTO</h1>
+                <p class="mt-1 text-sm text-slate-500">Sisa atau kurang material per lokasi (MTO Plan aktif dikurangi total
+                    request). Pilih hull untuk membatasi hull mana yang ikut dihitung.</p>
+            </div>
+
+            {{-- Print semua baris sesuai filter yang sedang aktif --}}
+            @if ($list->total() > 0)
+                <a href="{{ url('/sisa-mto/print?' . http_build_query($base + array_filter(['status' => $status]))) }}"
+                    target="_blank"
+                    class="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100">
+                    <i class="bi bi-printer"></i> Print
+                </a>
+            @endif
         </div>
 
         {{-- Filter --}}
@@ -31,41 +42,64 @@
                 @endforeach
             </select>
 
-            <input type="text" name="q" value="{{ $q }}" placeholder="Cari item code / material"
-                class="{{ $ctl }} sm:col-span-2">
-
-            {{-- Hull: boleh pilih banyak, kosong = semua hull di lokasi --}}
-            <div class="sm:col-span-3">
-                <p class="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Hull
-                    <span class="font-normal normal-case text-slate-400">
-                        (kosong = semua hull{{ $lokasiId ? ' di lokasi ini' : '' }})
+            {{-- Hull: dropdown, boleh pilih banyak; kosong = semua hull. Diterapkan saat dropdown ditutup --}}
+            <div class="relative" x-data="{
+                open: false,
+                awal: '',
+                pilihan() {
+                    return [...this.$root.querySelectorAll('input:checked')].map(c => c.value).join();
+                },
+                buka() {
+                    this.awal = this.pilihan();
+                    this.open = true;
+                },
+                tutup() {
+                    if (!this.open) return;
+                    this.open = false;
+                    if (this.pilihan() !== this.awal) this.$root.closest('form').submit();
+                },
+            }" @click.outside="tutup()" @keydown.escape="tutup()">
+                <button type="button" @click="open ? tutup() : buka()" :aria-expanded="open" aria-label="Hull"
+                    @disabled($projects->isEmpty())
+                    class="{{ $ctl }} flex items-center justify-between gap-2 text-left disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-400">
+                    <span class="truncate">
+                        @if ($projects->isEmpty())
+                            Tidak ada hull
+                        @elseif (count($hullIds) > 1)
+                            {{ count($hullIds) }} hull dipilih
+                        @elseif ($hullIds)
+                            Hull {{ $projects->firstWhere('id', $hullIds[0])?->hull_no }}
+                        @else
+                            Semua hull
+                        @endif
                     </span>
-                </p>
+                    <i class="bi bi-chevron-down shrink-0 text-xs"></i>
+                </button>
 
-                @if ($projects->isEmpty())
-                    <p class="text-sm text-slate-400">Tidak ada hull.</p>
-                @else
-                    <div class="flex flex-wrap gap-2">
+                <div x-show="open" x-cloak
+                    class="absolute z-30 mt-1 w-full overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
+                    <div class="max-h-56 overflow-y-auto py-1">
                         @foreach ($projects as $p)
                             <label
-                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm {{ in_array($p->id, $hullIds) ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-300 bg-white text-slate-700' }}">
+                                class="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-100">
                                 <input type="checkbox" name="hull[]" value="{{ $p->id }}"
-                                    @checked(in_array($p->id, $hullIds)) onchange="this.form.submit()"
-                                    class="size-3.5 rounded border-slate-300">
+                                    @checked(in_array($p->id, $hullIds)) class="rounded border-slate-300">
                                 Hull {{ $p->hull_no }}
                             </label>
                         @endforeach
-
-                        @if ($hullIds)
-                            <a href="{{ url('/sisa-mto?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'q' => $q, 'status' => $status]))) }}"
-                                class="inline-flex items-center rounded-lg border border-red-200 px-2.5 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50">
-                                Reset hull
-                            </a>
-                        @endif
                     </div>
-                @endif
+                    <div class="flex items-center justify-between gap-2 border-t border-slate-100 px-3 py-2 text-sm">
+                        <button type="button"
+                            @click="$root.querySelectorAll('input').forEach(c => c.checked = false); tutup()"
+                            class="text-slate-500 hover:underline">Semua hull</button>
+                        <button type="button" @click="tutup()"
+                            class="font-semibold text-slate-900 hover:underline">Terapkan</button>
+                    </div>
+                </div>
             </div>
+
+            <input type="text" name="q" value="{{ $q }}" placeholder="Cari item code / material"
+                class="{{ $ctl }}">
 
             @if ($status)
                 <input type="hidden" name="status" value="{{ $status }}">

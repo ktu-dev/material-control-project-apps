@@ -27,7 +27,7 @@ class SummaryController extends Controller
 
         $lokasis = Lokasi::orderBy('nama_lokasi')->get(['id', 'nama_lokasi']);
 
-        // Filter jenis MTO: kosong = semua jenis
+        // Summary selalu per jenis MTO: data baru tampil setelah jenis dipilih
         $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
         $jenisId = $this->jenisDipilih($request, $jenisMtos);
 
@@ -57,8 +57,9 @@ class SummaryController extends Controller
         $project = $projects->firstWhere('id', (int) $request->project)
             ?? $projects->sortByDesc('id')->first();
 
-        $revisions = $project ? $this->revisiActual($project) : collect();
-        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
+        $semuaRev = $project ? $this->revisiPlan($project) : collect();
+        [$revisions, $aktifIds, $revLabel] = self::kolomRevisi($semuaRev, $jenisId);
+        $jenisPilihan = self::pilihanJenis($semuaRev, $jenisMtos);
 
         $rows = collect();
         $allMrs = collect();
@@ -67,13 +68,15 @@ class SummaryController extends Controller
         $remarks = collect();
         $baMap = [];
 
-        if ($project && $revision) {
+        if ($project && $aktifIds) {
+            // Hanya MR yang berisi jenis ini
             $allMrs = MaterialRequest::where('project_id', $project->id)
+                ->whereIn('id', RequestItem::where('jenis_mto_id', $jenisId)->select('material_request_id'))
                 ->orderBy('tanggal_request')->orderBy('id')->get();
 
             [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
-            $rows = $this->rows($revisions, $revision, $mrs->pluck('id'), $jenisId);
+            $rows = $this->rows($revisions, $aktifIds, $mrs->pluck('id'), $jenisId);
             $remarks = $this->remarks($mrs, $jenisId);
             $baMap = $this->beritaAcaraMap($project->id);
         }
@@ -88,9 +91,9 @@ class SummaryController extends Controller
         $statuses = self::STATUSES;
 
         return view('summary.index', compact(
-            'lokasis', 'lokasiId', 'projects', 'project', 'revisions', 'revision', 'rows', 'list',
+            'lokasis', 'lokasiId', 'projects', 'project', 'revisions', 'aktifIds', 'revLabel', 'rows', 'list',
             'allMrs', 'mrs', 'selectedMr', 'remarks', 'hullStatus', 'statuses',
-            'jenisMtos', 'jenisId', 'baMap'
+            'jenisMtos', 'jenisId', 'jenisPilihan', 'baMap'
         ));
     }
 
@@ -117,20 +120,23 @@ class SummaryController extends Controller
     {
         $project->load('jenisKapal');
 
-        $revisions = $this->revisiActual($project);
-        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
-        abort_unless($revision, 404, 'Hull ini belum punya revisi MTO Actual.');
-
         $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
         $jenisId = $this->jenisDipilih($request, $jenisMtos);
         $jenis = $jenisId ? $jenisMtos->firstWhere('id', $jenisId) : null;
 
+        abort_unless((bool) $jenisId, 404, 'Pilih jenis MTO dulu.');
+
+        [$revisions, $aktifIds, $revLabel] = self::kolomRevisi($this->revisiPlan($project), $jenisId);
+        abort_unless((bool) $aktifIds, 404, 'Hull ini belum punya MTO Plan jenis ini yang aktif.');
+
+        // Hanya MR yang berisi jenis ini
         $allMrs = MaterialRequest::where('project_id', $project->id)
+            ->whereIn('id', RequestItem::where('jenis_mto_id', $jenisId)->select('material_request_id'))
             ->orderBy('tanggal_request')->orderBy('id')->get();
 
         [$selectedMr, $mrs] = $this->pilihMr($allMrs, (int) $request->mr);
 
-        $rows = $this->rows($revisions, $revision, $mrs->pluck('id'), $jenisId);
+        $rows = $this->rows($revisions, $aktifIds, $mrs->pluck('id'), $jenisId);
         $remarks = $this->remarks($mrs, $jenisId);
 
         $status = in_array($request->status, ['BOROS', 'KURANG REQ', 'SESUAI MTO'], true)
@@ -144,17 +150,20 @@ class SummaryController extends Controller
             $list = $list->where('material_id', $materialId)->values();
         }
 
+        // Untuk kolom BA (Ada / Tidak); BA di Riwayat tidak ikut
+        $baMap = $this->beritaAcaraMap($project->id);
+
         // Info tambahan untuk kop print
         $lokasiNama = Lokasi::find($project->lokasi_id)?->nama_lokasi;
         $hullStatusLabel = self::STATUSES[$project->status ?? 'open'] ?? 'Open';
 
         return view('summary.print', compact(
-            'project', 'revision', 'revisions', 'selectedMr', 'list', 'status', 'remarks',
-            'lokasiNama', 'hullStatusLabel', 'jenis'
+            'project', 'revisions', 'aktifIds', 'revLabel', 'selectedMr', 'list', 'status', 'remarks',
+            'lokasiNama', 'hullStatusLabel', 'jenis', 'baMap'
         ));
     }
 
-    // Jenis MTO dari filter; id yang tidak dikenal dianggap kosong (semua jenis)
+    // Jenis MTO dari filter; id yang tidak dikenal dianggap belum dipilih
     private function jenisDipilih(Request $request, Collection $jenisMtos): ?int
     {
         $id = (int) $request->jenis ?: null;
@@ -181,13 +190,53 @@ class SummaryController extends Controller
         return [$selected, $allMrs->take($idx + 1)->values()];
     }
 
-    // Summary memakai MTO Actual (Breakdown tidak ikut). Status mengacu ke Actual yang aktif.
-    private function revisiActual(Project $project): Collection
+    // Summary memakai MTO Plan (Breakdown tidak ikut)
+    private function revisiPlan(Project $project): Collection
     {
-        return $project->mtoRevisions()
-            ->tipe(MtoRevision::ACTUAL)
-            ->orderBy('revisi')
-            ->get();
+        return $project->mtoRevisions()->tipe(MtoRevision::ACTUAL)->with('jenisMto:id,nama_jenis_mto')->orderBy('revisi')->get();
+    }
+
+    /**
+     * Revisi satu jenis MTO. Jenis belum dipilih = kosong (jenis tidak pernah dijumlahkan jadi satu).
+     * Dipakai Summary dan Breakdown.
+     *
+     * @return array{0: Collection, 1: array<int>, 2: string} [kolom Rev, id revisi aktif, label "Hull Rev 1"]
+     */
+    public static function kolomRevisi(Collection $semua, ?int $jenisId): array
+    {
+        if (! $jenisId) {
+            return [collect(), [], ''];
+        }
+
+        $berlaku = MtoRevision::berlaku($semua)->where('jenis_mto_id', $jenisId)->values();
+
+        return [
+            $semua->where('jenis_mto_id', $jenisId)->values(),
+            $berlaku->pluck('id')->all(),
+            $berlaku->map(fn ($r) => ($r->jenisMto->nama_jenis_mto ?? '-').' Rev '.$r->revisi)->implode(', '),
+        ];
+    }
+
+    /**
+     * Pilihan jenis MTO: yang sudah punya MTO di hull ini paling atas, beserta Rev yang dipakai.
+     * Dipakai Summary dan Breakdown.
+     *
+     * @return Collection<int, array{id: string, nama: string, info: string, ada: bool}>
+     */
+    public static function pilihanJenis(Collection $semua, Collection $jenisMtos): Collection
+    {
+        $punya = $semua->pluck('jenis_mto_id')->filter()->flip();
+        $berlaku = MtoRevision::berlaku($semua)->pluck('revisi', 'jenis_mto_id');
+
+        return $jenisMtos
+            ->map(fn ($j) => [
+                'id' => (string) $j->id,
+                'nama' => $j->nama_jenis_mto,
+                'info' => ! $punya->has($j->id) ? '' : ($berlaku->has($j->id) ? 'Rev '.$berlaku[$j->id] : 'belum aktif'),
+                'ada' => $punya->has($j->id),
+            ])
+            ->sortBy(fn ($j) => $j['ada'] ? 0 : 1)
+            ->values();
     }
 
     private function status(float $mto, float $req): string
@@ -201,12 +250,13 @@ class SummaryController extends Controller
 
     /**
      * Per material, dijumlahkan lintas semua panel (seperti Excel).
-     * Kalau $jenisId diisi, MTO dan Request hanya dihitung untuk jenis itu.
+     * MTO dan Request hanya dihitung untuk jenis yang dipilih.
      * Baris dengan MTO aktif 0 dan request 0 tidak ditampilkan (mis. sisa dari revisi lama).
      *
-     * @param  Collection<int, MtoRevision>  $revisions
+     * @param  Collection<int, MtoRevision>  $revisions  kolom Rev yang ditampilkan
+     * @param  array<int>  $aktifIds  revisi aktif yang jadi Qty MTO
      */
-    private function rows(Collection $revisions, MtoRevision $base, Collection $mrIds, ?int $jenisId = null): Collection
+    private function rows(Collection $revisions, array $aktifIds, Collection $mrIds, ?int $jenisId = null): Collection
     {
         $requested = RequestItem::query()
             ->whereIn('material_request_id', $mrIds)
@@ -228,31 +278,27 @@ class SummaryController extends Controller
             ->unique();
 
         return Material::whereIn('id', $ids)->get()
-            ->map(function ($m) use ($mtoByRev, $requested, $revisions, $base) {
+            ->map(function ($m) use ($mtoByRev, $requested, $revisions, $aktifIds) {
                 $req = round((float) ($requested[$m->id] ?? 0), 3);
 
                 $revs = [];
                 foreach ($revisions as $rev) {
-                    $mto = round((float) ($mtoByRev[$rev->id][$m->id] ?? 0), 3);
-                    $revs[$rev->id] = [
-                        'mto' => $mto,
-                        'sisa' => round($mto - $req, 3),
-                        'status' => $this->status($mto, $req),
-                    ];
+                    $revs[$rev->id] = ['mto' => round((float) ($mtoByRev[$rev->id][$m->id] ?? 0), 3)];
                 }
 
-                $b = $revs[$base->id];
+                // Qty MTO = revisi aktif jenis ini
+                $mto = round(array_sum(array_map(fn ($id) => $revs[$id]['mto'], $aktifIds)), 3);
 
                 return (object) [
                     'material_id' => $m->id,
                     'item_code' => $m->item_code,
                     'deskripsi' => $m->deskripsi,
-                    'qty_mto' => $b['mto'],
+                    'qty_mto' => $mto,
                     'qty_req' => $req,
-                    'sisa' => $b['sisa'],
+                    'sisa' => round($mto - $req, 3),
                     // Persentase request terhadap MTO; null kalau MTO 0
-                    'persen' => $b['mto'] > 0 ? round($req / $b['mto'] * 100, 1) : null,
-                    'status' => $b['status'],
+                    'persen' => $mto > 0 ? round($req / $mto * 100, 1) : null,
+                    'status' => $this->status($mto, $req),
                     'revs' => $revs,
                 ];
             })
@@ -271,7 +317,7 @@ class SummaryController extends Controller
     /**
      * Riwayat request per material, digabung per hari:
      * [material_id => [['tanggal' => Carbon, 'qty' => float], ...]] urut dari yang terlama.
-     * Kalau $jenisId diisi, hanya request dengan jenis itu.
+     * Hanya request dengan jenis yang dipilih.
      */
     private function remarks(Collection $mrs, ?int $jenisId = null): Collection
     {

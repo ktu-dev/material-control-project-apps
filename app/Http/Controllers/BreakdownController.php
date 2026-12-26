@@ -31,12 +31,14 @@ class BreakdownController extends Controller
     {
         $request->merge(['project' => $project->id]);
 
+        abort_unless((int) $request->jenis > 0, 404, 'Pilih jenis MTO dulu.');
+
         $d = $this->data($request);
 
         abort_unless(
-            ($d['project']->id ?? null) === $project->id && $d['revision'],
+            ($d['project']->id ?? null) === $project->id && $d['aktifIds'],
             404,
-            'Hull ini belum punya MTO Breakdown.'
+            'Hull ini belum punya MTO Breakdown jenis ini yang aktif.'
         );
 
         $project->load('jenisKapal');
@@ -60,7 +62,7 @@ class BreakdownController extends Controller
         $q = trim((string) $request->q);
         $status = in_array($request->status, self::STATUSES, true) ? $request->status : null;
 
-        // Filter jenis MTO: kosong = semua jenis
+        // Breakdown selalu per jenis MTO: data baru tampil setelah jenis dipilih
         $jenisMtos = JenisMto::orderBy('nama_jenis_mto')->get(['id', 'nama_jenis_mto']);
         $jenisId = (int) $request->jenis ?: null;
         if ($jenisId && ! $jenisMtos->contains('id', $jenisId)) {
@@ -99,14 +101,17 @@ class BreakdownController extends Controller
         $project = $projects->firstWhere('id', (int) $request->project)
             ?? $projects->sortByDesc('id')->first();
 
-        // Hanya revisi tipe BREAKDOWN (Actual tidak ikut). Status mengacu ke revisi aktif.
-        $revisions = $project
+        // Hanya revisi tipe BREAKDOWN (Plan tidak ikut), dan hanya jenis yang dipilih
+        $semuaRev = $project
             ? MtoRevision::where('project_id', $project->id)
                 ->tipe(MtoRevision::BREAKDOWN)
+                ->with('jenisMto:id,nama_jenis_mto')
                 ->orderBy('revisi')
                 ->get()
             : collect();
-        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
+
+        [$revisions, $aktifIds, $revLabel] = SummaryController::kolomRevisi($semuaRev, $jenisId);
+        $jenisPilihan = SummaryController::pilihanJenis($semuaRev, $jenisMtos);
 
         $all = collect();
         $allMrs = collect();
@@ -114,8 +119,10 @@ class BreakdownController extends Controller
         $selectedMr = null;
         $baMap = [];
 
-        if ($project && $revision) {
+        if ($project && $aktifIds) {
+            // Hanya MR yang berisi jenis ini
             $allMrs = MaterialRequest::where('project_id', $project->id)
+                ->whereIn('id', RequestItem::where('jenis_mto_id', $jenisId)->select('material_request_id'))
                 ->orderBy('tanggal_request')->orderBy('id')->get();
 
             // Default: semua MR. MR tertentu = akumulasi dari MR pertama sampai MR itu.
@@ -127,7 +134,7 @@ class BreakdownController extends Controller
                 $mrs = $allMrs->take($idx + 1)->values();
             }
 
-            // MTO per revisi, per [panel][material] (kalau jenis dipilih, hanya jenis itu)
+            // MTO per revisi, per [panel][material], hanya jenis yang dipilih
             $mtoRows = DB::table('mto_items')
                 ->whereIn('mto_revision_id', $revisions->pluck('id'))
                 ->when($jenisId, fn ($qq) => $qq->where('jenis_mto_id', $jenisId))
@@ -136,7 +143,7 @@ class BreakdownController extends Controller
                 ->get();
 
             // Request (semua MR, atau sampai MR terpilih), per [panel][material]
-            // Kalau jenis dipilih, hanya request dengan jenis itu
+            // Hanya request dengan jenis yang dipilih
             $items = RequestItem::query()
                 ->whereIn('material_request_id', $mrs->pluck('id'))
                 ->when($jenisId, fn ($qq) => $qq->where('jenis_mto_id', $jenisId))
@@ -146,7 +153,14 @@ class BreakdownController extends Controller
             foreach ($mtoRows as $r) {
                 $mtoByRev[$r->mto_revision_id][(int) $r->panel_id.'-'.$r->material_id] = (float) $r->total;
             }
-            $mto = $mtoByRev[$revision->id] ?? [];
+
+            // Qty MTO = revisi aktif jenis ini
+            $mto = [];
+            foreach ($aktifIds as $id) {
+                foreach ($mtoByRev[$id] ?? [] as $key => $total) {
+                    $mto[$key] = ($mto[$key] ?? 0) + $total;
+                }
+            }
 
             $mrById = $mrs->keyBy('id');
             $req = [];
@@ -234,11 +248,11 @@ class BreakdownController extends Controller
         $statuses = self::STATUSES;
 
         return compact(
-            'lokasis', 'lokasiId', 'projects', 'project', 'revision', 'revisions',
+            'lokasis', 'lokasiId', 'projects', 'project', 'revisions', 'aktifIds', 'revLabel',
             'panels', 'panelId', 'status', 'statuses', 'q',
             'list', 'counts', 'hullStatus', 'hullStatuses',
             'allMrs', 'mrs', 'selectedMr',
-            'jenisMtos', 'jenisId', 'baMap'
+            'jenisMtos', 'jenisId', 'jenisPilihan', 'baMap'
         );
     }
 

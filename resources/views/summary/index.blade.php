@@ -7,7 +7,7 @@
         $fmt = fn($n) => rtrim(rtrim(number_format((float) $n, 3, ',', '.'), '0'), ',');
         $pct = fn($r) => $r->persen === null ? '-' : $fmt($r->persen) . '%';
 
-        // Label tab MR: tanggal + jam, atau "ke-N" kalau jam 00:00 dan ada beberapa MR sehari
+        // Label MR: tanggal + jam, atau "ke-N" kalau jam 00:00 dan ada beberapa MR sehari
         $lblDate = fn($mr) => strtoupper($mr->tanggal_request->format('d M Y'));
         $sameDay = $allMrs->groupBy(fn($m) => $m->tanggal_request->format('Y-m-d'));
         $lblTime = function ($mr) use ($sameDay) {
@@ -27,8 +27,10 @@
         $status = request('status');
         // Kolom Rev selalu tampil, walaupun baru ada Rev 0
         $showRevs = $revisions->isNotEmpty();
-        // Nama jenis yang sedang difilter (kosong = semua jenis)
+        // Nama jenis yang sedang difilter (kosong = belum dipilih)
         $jenisNama = $jenisId ? $jenisMtos->firstWhere('id', $jenisId)?->nama_jenis_mto : null;
+        // Jenis yang punya MTO di hull ini
+        $jenisHull = $jenisPilihan->where('ada', true)->values();
         $base = [
             'lokasi' => $lokasiId,
             'project' => $project->id ?? null,
@@ -104,7 +106,7 @@
             ->all();
     @endphp
 
-    {{-- Filter: HP tersusun ke bawah (1 kolom), web tetap satu baris (sama seperti halaman MTO) --}}
+    {{-- Filter: HP dua kolom, web satu baris --}}
     <style>
         .sum-filter {
             display: flex;
@@ -127,14 +129,12 @@
 
         @media (max-width: 639px) {
             .sum-filter {
-                flex-direction: column;
-                align-items: stretch;
-                flex-wrap: nowrap;
+                display: grid;
+                grid-template-columns: 1fr 1fr;
             }
 
             .sum-filter>div,
             .sum-filter>a {
-                flex: none;
                 width: 100%;
                 min-width: 0;
             }
@@ -146,17 +146,14 @@
         }
     </style>
 
-    {{-- min-w-0: supaya baris tab MR di bawah bisa digeser di HP (bukan melebarkan halaman) --}}
     <div class="mx-auto min-w-0 max-w-7xl" x-data="statusPopup({{ \Illuminate\Support\Js::from($popup) }})">
         {{-- Header + tombol Print --}}
         <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0">
                 <h1 class="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Summary</h1>
-                <p class="mt-1 text-sm text-slate-500">MTO aktif dibandingkan total request per material, lengkap dengan
-                    riwayat tiap MR.</p>
             </div>
 
-            @if ($project && $revision)
+            @if ($project && $aktifIds)
                 <a href="{{ url('/summary/' . $project->id . '/print?' . http_build_query(array_filter(['mr' => $selectedMr->id ?? null, 'status' => $status, 'material' => request('material'), 'jenis' => $jenisId]))) }}"
                     target="_blank"
                     class="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 sm:w-auto">
@@ -165,10 +162,15 @@
             @endif
         </div>
 
-        {{-- Filter: Lokasi -> Hull -> Status hull -> Jenis MTO -> Reset -> Badge status (selalu tampil) --}}
-        <form method="GET" action="{{ url('/summary') }}" class="sum-filter mb-4">
+        {{-- Filter: Lokasi -> Hull -> Status hull -> Jenis MTO -> MR -> Reset -> Badge status hull --}}
+        <form method="GET" action="{{ url('/summary') }}" class="sum-filter mb-3">
+            @if ($status)
+                <input type="hidden" name="status" value="{{ $status }}">
+            @endif
+
             <div class="{{ $cell }}">
-                <select name="lokasi" aria-label="Lokasi" onchange="this.form.project.value=''; this.form.submit()"
+                <select name="lokasi" aria-label="Lokasi"
+                    onchange="this.form.project.value=''; if (this.form.mr) this.form.mr.value=''; this.form.submit()"
                     class="{{ $ctl }}">
                     <option value="">Semua lokasi</option>
                     @foreach ($lokasis as $l)
@@ -178,7 +180,8 @@
             </div>
 
             <div class="{{ $cell }}">
-                <select name="project" aria-label="Hull" onchange="this.form.submit()" class="{{ $ctl }}">
+                <select name="project" aria-label="Hull"
+                    onchange="if (this.form.mr) this.form.mr.value=''; this.form.submit()" class="{{ $ctl }}">
                     @forelse ($projects as $p)
                         <option value="{{ $p->id }}" @selected($project && $p->id === $project->id)>
                             Hull {{ $p->hull_no }} ({{ $p->ukuran_kapal }} Ft)</option>
@@ -191,7 +194,8 @@
             {{-- Filter status hull: default Open & Ongoing, Closed hanya kalau dipilih --}}
             <div class="{{ $cell }}">
                 <select name="hull_status" aria-label="Filter status hull"
-                    onchange="this.form.project.value=''; this.form.submit()" class="{{ $ctl }}">
+                    onchange="this.form.project.value=''; if (this.form.mr) this.form.mr.value=''; this.form.submit()"
+                    class="{{ $ctl }}">
                     <option value="" @selected(!$hullStatus)>Open &amp; Ongoing</option>
                     @foreach ($statuses as $k => $v)
                         <option value="{{ $k }}" @selected($hullStatus === $k)>{{ $v }}</option>
@@ -199,16 +203,30 @@
                 </select>
             </div>
 
-            {{-- Filter jenis MTO: kosong = semua jenis. Tidak direset saat ganti hull (data master) --}}
+            {{-- Jenis MTO wajib dipilih. Tidak direset saat ganti hull (data master) --}}
             <div class="{{ $cell }}">
-                <select name="jenis" aria-label="Jenis MTO" onchange="this.form.submit()" class="{{ $ctl }}">
-                    <option value="" @selected(!$jenisId)>Semua jenis MTO</option>
-                    @foreach ($jenisMtos as $j)
-                        <option value="{{ $j->id }}" @selected($j->id === $jenisId)>{{ $j->nama_jenis_mto }}
-                        </option>
+                <select name="jenis" aria-label="Jenis MTO"
+                    onchange="if (this.form.mr) this.form.mr.value=''; this.form.submit()" class="{{ $ctl }}"
+                    @if (!$jenisId) style="border-color:#d97706;" @endif>
+                    <option value="">Pilih jenis MTO</option>
+                    @foreach ($jenisPilihan as $j)
+                        <option value="{{ $j['id'] }}" @selected((int) $j['id'] === $jenisId)>{{ $j['nama'] }}</option>
                     @endforeach
                 </select>
             </div>
+
+            {{-- MR: semua (default), atau akumulasi dari MR pertama sampai MR yang dipilih --}}
+            @if ($allMrs->isNotEmpty())
+                <div class="{{ $cell }}">
+                    <select name="mr" aria-label="MR" onchange="this.form.submit()" class="{{ $ctl }}">
+                        <option value="">Semua MR ({{ $allMrs->count() }})</option>
+                        @foreach ($allMrs as $m)
+                            <option value="{{ $m->id }}" @selected($selectedMr && $selectedMr->id === $m->id)>
+                                Sampai MR {{ $mrLabel($m) }}</option>
+                        @endforeach
+                    </select>
+                </div>
+            @endif
 
             <a href="{{ url('/summary') }}"
                 class="{{ $cell }} inline-flex h-9 items-center justify-center rounded-md border px-3 text-xs font-semibold transition-colors {{ $lokasiId || $hullStatus || $jenisId ? 'border-red-200 text-red-600 hover:bg-red-50' : 'border-slate-300 text-slate-500 hover:bg-slate-100' }}">
@@ -275,68 +293,68 @@
         @if (!$project)
             <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center text-sm text-slate-500">
                 Belum ada project{{ $lokasiId ? ' di lokasi ini' : '' }}.</div>
-        @elseif (!$revision)
-            <div class="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
-                <p class="text-sm text-slate-500">Hull {{ $project->hull_no }} belum punya revisi MTO.</p>
-                <a href="{{ url('/mto?project=' . $project->id) }}"
-                    class="mt-2 inline-block text-sm font-medium text-slate-900 underline">Buka halaman MTO</a>
+        @elseif (!$aktifIds)
+            {{-- Jenis belum dipilih, atau jenis itu belum punya MTO aktif di hull ini --}}
+            <div class="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+                <p class="text-sm font-semibold text-slate-900">
+                    @if (!$jenisId)
+                        Pilih jenis MTO untuk melihat Summary Hull {{ $project->hull_no }}
+                    @else
+                        Hull {{ $project->hull_no }} belum punya MTO Plan {{ $jenisNama }} yang aktif
+                    @endif
+                </p>
+
+                @if ($jenisHull->isNotEmpty())
+                    <p class="mt-1 text-sm text-slate-500">Jenis MTO yang ada di hull ini:</p>
+                    <div class="mt-3 flex flex-wrap justify-center gap-2">
+                        @foreach ($jenisHull->take(12) as $j)
+                            <a href="{{ url('/summary?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'project' => $project->id, 'hull_status' => $hullStatus, 'material' => request('material'), 'jenis' => $j['id']]))) }}"
+                                class="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+                                {{ $j['nama'] }}
+                                <span class="text-xs font-normal text-slate-500">{{ $j['info'] }}</span>
+                            </a>
+                        @endforeach
+                    </div>
+                    @if ($jenisHull->count() > 12)
+                        <p class="mt-2 text-xs text-slate-500">dan {{ $jenisHull->count() - 12 }} jenis lainnya, pilih
+                            lewat
+                            dropdown Jenis MTO di atas</p>
+                    @endif
+                @else
+                    <a href="{{ url('/mto/actual?project=' . $project->id) }}"
+                        class="mt-2 inline-block text-sm font-medium text-slate-900 underline">Buka halaman MTO</a>
+                @endif
             </div>
         @else
-            {{-- Tab MR: "Semua MR" (default) lalu satu tab per MR. Hanya tampil kalau sudah ada MR --}}
-            @if ($allMrs->isNotEmpty())
-                <div id="mrTabs"
-                    class="mb-4 flex w-full max-w-full gap-1.5 overflow-x-auto overscroll-x-contain px-0.5 pb-2 [-webkit-overflow-scrolling:touch]"
-                    style="touch-action: pan-x pan-y;">
-                    @php $allOn = !$selectedMr; @endphp
-                    <a href="{{ url('/summary?' . http_build_query(['lokasi' => $lokasiId, 'project' => $project->id, 'status' => $status, 'hull_status' => $hullStatus, 'jenis' => $jenisId])) }}"
-                        @if ($allOn) data-mr-active @endif
-                        class="shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-center leading-tight {{ $allOn ? 'bg-slate-900 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100' }}">
-                        <span class="block text-sm font-semibold">SEMUA MR</span>
-                        <span class="block text-[11px] font-medium opacity-70">{{ $allMrs->count() }} request</span>
-                    </a>
+            {{-- Satu baris: tab jenis MTO di kiri (2 sampai 6 jenis), jumlah per status di kanan (klik untuk filter) --}}
+            @php $tampilTab = $jenisHull->count() > 1 && $jenisHull->count() <= 6; @endphp
+            <div
+                class="mb-3 flex flex-col gap-x-6 sm:flex-row sm:items-center sm:justify-between {{ $tampilTab ? 'border-b border-slate-200' : '' }}">
+                @if ($tampilTab)
+                    <div class="flex min-w-0 gap-4 overflow-x-auto overflow-y-hidden" x-init="$el.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })">
+                        @foreach ($jenisHull as $j)
+                            @php $dipilih = (int) $j['id'] === $jenisId; @endphp
+                            <a href="{{ url('/summary?' . http_build_query(array_filter(['lokasi' => $lokasiId, 'project' => $project->id, 'hull_status' => $hullStatus, 'jenis' => $j['id']]))) }}"
+                                @if ($dipilih) aria-current="page" @endif
+                                class="shrink-0 whitespace-nowrap border-b-2 px-1 py-2 text-base {{ $dipilih ? 'border-brand-700 font-semibold text-brand-700' : 'border-transparent font-medium text-slate-700 hover:text-slate-900' }}">
+                                {{ $j['nama'] }}
+                            </a>
+                        @endforeach
+                    </div>
+                @endif
 
-                    @foreach ($allMrs as $m)
-                        @php $on = $selectedMr && $selectedMr->id === $m->id; @endphp
-                        <a href="{{ url('/summary?' . http_build_query(['lokasi' => $lokasiId, 'project' => $project->id, 'mr' => $m->id, 'status' => $status, 'hull_status' => $hullStatus, 'jenis' => $jenisId])) }}"
-                            @if ($on) data-mr-active @endif
-                            class="shrink-0 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-center leading-tight {{ $on ? 'bg-slate-900 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100' }}">
-                            <span class="block text-sm font-semibold">MR {{ $lblDate($m) }}</span>
-                            <span class="block text-[11px] font-medium opacity-70">{{ $lblTime($m) }}</span>
-                        </a>
-                    @endforeach
-                </div>
-            @endif
-
-            {{-- Kartu status (klik untuk filter) --}}
-            <div class="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                <p class="text-sm font-semibold text-slate-900">
-                    Hull {{ $project->hull_no }} &middot; MTO Rev {{ $revision->revisi }}
-                    @if ($jenisNama)
-                        &middot; Jenis {{ $jenisNama }}
-                    @endif
-                    <span class="block font-normal text-slate-500 sm:inline">
-                        @if ($allMrs->isEmpty())
-                            &middot; belum ada request
-                        @elseif ($selectedMr)
-                            &middot; akumulasi sampai MR {{ $mrLabel($selectedMr) }}
-                        @else
-                            &middot; akumulasi semua request ({{ $allMrs->count() }} MR)
-                        @endif
-                    </span>
-                </p>
-                <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5 py-1.5">
                     @foreach ($tiles as $key => [$name, $color])
                         <a href="{{ url('/summary?' . http_build_query($base + ['status' => $status === $key ? null : $key])) }}"
-                            class="rounded-lg border px-2 py-2.5 {{ $status === $key ? 'border-slate-900 ring-1 ring-slate-900' : 'border-slate-200 hover:bg-slate-50' }}">
-                            <p class="text-xl font-bold" style="color: {{ $color }}">{{ $count($key) }}</p>
-                            <p class="text-[11px] font-semibold uppercase text-slate-600">{{ $name }}</p>
+                            @if ($status === $key) aria-pressed="true" title="Klik lagi untuk menampilkan semua" @endif
+                            class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-xs text-slate-600 {{ $status === $key ? 'border-slate-900 bg-slate-100 font-semibold' : 'border-slate-300 bg-white hover:bg-slate-50' }}">
+                            {{ $name }} <b style="color: {{ $color }}">{{ $count($key) }}</b>
+                            @if ($status === $key)
+                                <i class="bi bi-x-lg text-[10px]"></i>
+                            @endif
                         </a>
                     @endforeach
                 </div>
-                @if ($status)
-                    <a href="{{ url('/summary?' . http_build_query($base)) }}"
-                        class="mt-3 inline-block text-xs font-medium text-slate-900 underline">Hapus filter status</a>
-                @endif
             </div>
 
             @if ($list->isEmpty())
@@ -407,11 +425,12 @@
                                                 @php $x = $r->revs[$rv->id]; @endphp
                                                 <span
                                                     class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-md border border-slate-200 px-2 py-1 font-semibold text-slate-700"
-                                                    style="{{ $rv->id === $revision->id ? 'box-shadow: inset 0 -2px 0 #059669;' : '' }}">
-                                                    @if ($rv->id === $revision->id)
+                                                    style="{{ in_array($rv->id, $aktifIds, true) ? 'box-shadow: inset 0 -2px 0 #059669;' : '' }}">
+                                                    @if (in_array($rv->id, $aktifIds, true))
                                                         <span class="text-emerald-700">{!! $check !!}</span>
                                                     @endif
-                                                    Rev {{ $rv->revisi }}: {{ $fmt($x['mto']) }}
+                                                    Rev
+                                                    {{ $rv->revisi }}: {{ $fmt($x['mto']) }}
                                                 </span>
                                             @endforeach
                                         </div>
@@ -453,14 +472,15 @@
                                     Material</th>
                                 @if ($showRevs)
                                     @foreach ($revisions as $rv)
-                                        @php $act = $rv->id === $revision->id; @endphp
+                                        @php $act = in_array($rv->id, $aktifIds, true); @endphp
                                         <th title="Rev {{ $rv->revisi }}{{ $act ? ' (aktif)' : '' }}"
                                             class="w-px whitespace-nowrap bg-slate-50 px-1.5 py-3 text-center text-[10px] {{ $act ? 'text-emerald-700' : '' }}"
                                             style="border-bottom: {{ $act ? '3px solid #059669' : '1px solid #e2e8f0' }}">
                                             @if ($act)
                                                 {!! $check !!}
                                             @endif
-                                            Rev {{ $rv->revisi }}
+                                            Rev
+                                            {{ $rv->revisi }}
                                         </th>
                                     @endforeach
                                 @endif
@@ -568,13 +588,13 @@
                         <dl class="grid grid-cols-4 divide-x divide-slate-200 rounded-lg bg-slate-50 py-2">
                             <div class="min-w-0 px-1 text-center">
                                 <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">MTO</dt>
-                                <dd class="break-words text-base font-bold leading-tight text-slate-900"
-                                    x-text="cur.mto"></dd>
+                                <dd class="break-words text-base font-bold leading-tight text-slate-900" x-text="cur.mto">
+                                </dd>
                             </div>
                             <div class="min-w-0 px-1 text-center">
                                 <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Req</dt>
-                                <dd class="break-words text-base font-bold leading-tight text-slate-900"
-                                    x-text="cur.req"></dd>
+                                <dd class="break-words text-base font-bold leading-tight text-slate-900" x-text="cur.req">
+                                </dd>
                             </div>
                             <div class="min-w-0 px-1 text-center">
                                 <dt class="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Sisa</dt>
@@ -612,9 +632,8 @@
                                                 <p class="mt-1 line-clamp-2 break-words text-xs leading-snug text-slate-700"
                                                     x-text="b.keterangan"></p>
                                                 <p class="mt-1.5 text-[11px] text-slate-400">
-                                                    <span x-text="b.panel"></span> &middot; <span
-                                                        x-text="b.oleh"></span> &middot; <span
-                                                        x-text="b.tanggal"></span>
+                                                    <span x-text="b.panel"></span> &middot; <span x-text="b.oleh"></span>
+                                                    &middot; <span x-text="b.tanggal"></span>
                                                     <span class="float-right font-semibold text-slate-600">Buka BA
                                                         &rsaquo;</span>
                                                 </p>
@@ -624,7 +643,8 @@
                                 </ul>
                             </template>
 
-                            <p x-show="!cur.bas.length" class="rounded-lg border border-dashed border-slate-300 px-3 py-3 text-center text-xs text-slate-400">
+                            <p x-show="!cur.bas.length"
+                                class="rounded-lg border border-dashed border-slate-300 px-3 py-3 text-center text-xs text-slate-400">
                                 Belum ada Berita Acara untuk material ini.
                             </p>
                         </div>
@@ -671,12 +691,5 @@
                 },
             };
         }
-
-        // Tab MR yang sedang dipilih diposisikan di tengah baris tab (geser mendatar saja)
-        (function() {
-            const box = document.getElementById('mrTabs');
-            const on = box && box.querySelector('[data-mr-active]');
-            if (on) box.scrollLeft = on.offsetLeft - (box.clientWidth - on.offsetWidth) / 2;
-        })();
     </script>
 @endsection

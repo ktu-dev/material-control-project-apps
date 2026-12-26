@@ -19,6 +19,13 @@
             this.action = '{{ url('/jenis-mto') }}/' + id;
             this.nama = nama;
             this.open = true;
+        },
+        hapusAction: '',
+        hapusNama: '',
+        openHapus(id, nama) {
+            this.hapusAction = '{{ url('/jenis-mto') }}/' + id;
+            this.hapusNama = nama;
+            this.$refs.hapusDialog.showModal();
         }
     }" x-init="$watch('open', v => v && $nextTick(() => $refs.nama.focus()))" @keydown.escape.window="open = false">
 
@@ -63,16 +70,11 @@
                                 aria-label="Edit">
                                 <i class="bi bi-pencil-square"></i>
                             </button>
-                            <form method="POST" action="{{ url('/jenis-mto/' . $jenisMto->id) }}"
-                                onsubmit="return confirm('Hapus jenis MTO ini?')">
-                                @csrf
-                                @method('DELETE')
-                                <button type="submit"
-                                    class="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
-                                    aria-label="Hapus">
-                                    <i class="bi bi-trash"></i>
-                                </button>
-                            </form>
+                            <button type="button" @click="openHapus({{ $jenisMto->id }}, @js($jenisMto->nama_jenis_mto))"
+                                class="grid size-9 place-items-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
+                                aria-label="Hapus">
+                                <i class="bi bi-trash"></i>
+                            </button>
                         </div>
                     </li>
                 @empty
@@ -103,16 +105,12 @@
                                         title="Edit">
                                         <i class="bi bi-pencil-square"></i>
                                     </button>
-                                    <form method="POST" action="{{ url('/jenis-mto/' . $jenisMto->id) }}" class="inline"
-                                        onsubmit="return confirm('Hapus jenis MTO ini?')">
-                                        @csrf
-                                        @method('DELETE')
-                                        <button type="submit"
-                                            class="inline-grid size-8 place-items-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
-                                            title="Hapus">
-                                            <i class="bi bi-trash"></i>
-                                        </button>
-                                    </form>
+                                    <button type="button"
+                                        @click="openHapus({{ $jenisMto->id }}, @js($jenisMto->nama_jenis_mto))"
+                                        class="inline-grid size-8 place-items-center rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600"
+                                        title="Hapus">
+                                        <i class="bi bi-trash"></i>
+                                    </button>
                                 </td>
                             </tr>
                         @empty
@@ -132,6 +130,35 @@
             @endif
         </div>
 
+        {{-- Konfirmasi hapus: hanya bisa ditutup lewat tombol Batal / Ya, hapus --}}
+        <dialog x-ref="hapusDialog" closedby="none" @cancel.prevent @keydown.escape.prevent
+            class="rounded-xl p-0 shadow-xl backdrop:bg-black/40"
+            style="border:0; position:fixed; top:50%; left:50%; margin:0; transform:translate(-50%,-50%); width:calc(100% - 2rem); max-width:24rem;">
+            <form method="POST" :action="hapusAction" @submit="$refs.hapusTombol.disabled = true" class="p-5 text-center">
+                @csrf
+                @method('DELETE')
+                <div class="mx-auto grid place-items-center rounded-full bg-red-50 text-red-600"
+                    style="width:3rem; height:3rem; font-size:1.5rem;">
+                    <i class="bi bi-trash"></i>
+                </div>
+                <h3 class="mt-3 break-words text-base font-semibold text-slate-900">
+                    Hapus jenis MTO <span x-text="hapusNama"></span>?</h3>
+                <p class="mt-1 text-sm text-slate-500">
+                    Tindakan ini tidak bisa dibatalkan. Jenis yang masih dipakai MTO tidak bisa dihapus.
+                </p>
+                <div class="mt-5 grid grid-cols-2 gap-2">
+                    <button type="button" @click="$refs.hapusDialog.close()"
+                        class="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100">
+                        Batal
+                    </button>
+                    <button type="submit" x-ref="hapusTombol"
+                        class="rounded-lg px-4 py-2.5 text-sm font-semibold text-white" style="background:#dc2626;">
+                        Ya, hapus
+                    </button>
+                </div>
+            </form>
+        </dialog>
+
         {{-- Modal tambah/edit --}}
         <x-modal>
             <x-slot:title>
@@ -146,8 +173,8 @@
 
                 <div>
                     <label for="nama_jenis_mto" class="mb-1 block text-sm font-medium text-slate-700">Jenis MTO</label>
-                    <input id="nama_jenis_mto" name="nama_jenis_mto" type="text" required maxlength="50" x-ref="nama"
-                        x-model="nama" placeholder="Contoh: Piping"
+                    <input id="nama_jenis_mto" name="nama_jenis_mto" type="text" required maxlength="50"
+                        x-ref="nama" x-model="nama" placeholder="Contoh: Piping"
                         class="block w-full rounded-lg border bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 {{ $errors->has('nama_jenis_mto') ? 'border-red-400 focus:ring-red-200' : 'border-slate-300 focus:border-brand-600 focus:ring-brand-600/20' }}">
                     @error('nama_jenis_mto')
                         <p class="mt-1.5 text-sm text-red-600">{{ $message }}</p>

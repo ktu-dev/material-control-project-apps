@@ -6,7 +6,6 @@
     @php
         $field =
             'block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-600/20';
-        $isSuper = auth()->user()->role === 'superadmin';
     @endphp
 
     <div class="mb-5">
@@ -14,24 +13,19 @@
             <i class="bi bi-arrow-left"></i> Kembali
         </a>
         <h1 class="mt-2 text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">Edit {{ $mr->no_invoice }}</h1>
-        <p class="mt-1 text-sm text-slate-500">
-            @if ($isSuper)
-                Perubahan langsung tersimpan.
-            @else
-                Perubahan tidak langsung berlaku. Harus disetujui superadmin dulu.
-            @endif
-        </p>
+        <p class="mt-1 text-sm text-slate-500">Perubahan langsung tersimpan, tanpa approval.</p>
     </div>
 
     @if (!$hasMto)
         <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            Hull {{ $project->hull_no }} tidak punya MTO Actual aktif, jadi perubahan belum bisa disimpan.
+            Hull {{ $project->hull_no }} tidak punya MTO Plan aktif, jadi perubahan belum bisa disimpan.
         </div>
     @endif
 
-    @if ($pending && !$isSuper)
+    @if ($pending)
         <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            Request ini masih punya pengajuan perubahan yang menunggu approval. Pengajuan baru belum bisa dikirim.
+            Request ini masih punya pengajuan lama yang belum disetujui superadmin, dan isinya belum masuk ke daftar di
+            bawah. Kalau Anda menyimpan sekarang, pengajuan lama itu otomatis ditutup.
         </div>
     @endif
 
@@ -66,9 +60,9 @@
         <div class="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
             <a href="{{ url('/material-requests') }}"
                 class="w-full rounded-lg px-4 py-2.5 text-center text-sm font-medium text-slate-600 hover:bg-slate-100 sm:w-auto">Batal</a>
-            <button type="submit" @disabled(($pending && !$isSuper) || !$hasMto)
+            <button type="submit" @disabled(!$hasMto)
                 class="w-full rounded-lg bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto">
-                {{ $isSuper ? 'Simpan Perubahan' : 'Ajukan Perubahan' }}
+                Simpan Perubahan
             </button>
         </div>
     </form>

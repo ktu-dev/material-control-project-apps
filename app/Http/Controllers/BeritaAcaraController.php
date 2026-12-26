@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\ActivityLog;
 use App\Models\BeritaAcara;
 use App\Models\JenisKapal;
 use App\Models\Lokasi;
@@ -38,6 +39,10 @@ class BeritaAcaraController extends Controller
         'panel:id,nama_panel',
         'creator:id,username',
         'materials:id,item_code,deskripsi',
+        // Riwayat: siapa yang menghapus/mengganti, dan BA sebelum/sesudahnya
+        'pengarsip:id,username',
+        'pengganti',
+        'pendahulu',
     ];
 
     /* ---------- Daftar (detail tampil sebagai popup di halaman ini) ---------- */
@@ -63,7 +68,7 @@ class BeritaAcaraController extends Controller
 
         // BA yang dibuka otomatis di popup (mis. setelah simpan atau dari link Summary/Breakdown)
         $openBa = ($openId = (int) $request->ba)
-            ? BeritaAcara::with(self::RELASI)->find($openId)
+            ? BeritaAcara::withTrashed()->with(self::RELASI)->find($openId)
             : null;
 
         return view('berita-acara.index', [
@@ -117,8 +122,19 @@ class BeritaAcaraController extends Controller
         ];
     }
 
+    // Dipakai untuk BA baru dan untuk Update BA (ganti_id terisi).
+    // Update = BA baru dibuat, BA lama pindah ke Riwayat.
     public function store(Request $request): RedirectResponse|JsonResponse
     {
+        $lama = null;
+
+        if ($request->filled('ganti_id')) {
+            $lama = BeritaAcara::find((int) $request->ganti_id) ?? $this->gagalGanti();
+
+            // Hull dan panel selalu ikut BA lama
+            $request->merge(['project_id' => $lama->project_id, 'panel_id' => $lama->panel_id]);
+        }
+
         // Jenis BA tidak dikirim dari form (diambil dari status material); No. BA tidak dipakai
         $data = $request->validate([
             'project_id' => ['required', 'exists:projects,id'],
@@ -126,7 +142,8 @@ class BeritaAcaraController extends Controller
             'keterangan' => ['required', 'string', 'max:2000'],
             'material_ids' => ['required', 'array', 'min:1', 'max:200'],
             'material_ids.*' => ['integer', 'exists:materials,id'],
-            'file' => ['required', 'file', 'mimes:pdf', 'max:10240'],
+            // Saat update, PDF boleh dikosongkan (PDF lama dipakai lagi)
+            'file' => [$lama ? 'nullable' : 'required', 'file', 'mimes:pdf', 'max:10240'],
         ], [
             'project_id.required' => 'Pilih hull terlebih dahulu.',
             'project_id.exists' => 'Hull tidak valid.',
@@ -141,39 +158,54 @@ class BeritaAcaraController extends Controller
             'file.max' => 'Ukuran file maksimal 10 MB.',
         ]);
 
-        $data['status'] = $this->statusDariMaterial(
-            (int) $data['project_id'],
-            isset($data['panel_id']) ? (int) $data['panel_id'] : null,
-            array_map('intval', array_unique($data['material_ids']))
-        );
+        $projectId = (int) $data['project_id'];
+        $panelId = isset($data['panel_id']) ? (int) $data['panel_id'] : null;
+        $materialIds = array_map('intval', array_unique($data['material_ids']));
+
+        $this->tolakSudahBa($projectId, $panelId, $materialIds, $lama?->id);
+
+        $data['status'] = $this->statusDariMaterial($projectId, $panelId, $materialIds);
 
         $file = $request->file('file');
-        $path = $file->store('berita-acara', 'public');
+        $pathBaru = $file?->store('berita-acara', 'public');
 
         try {
-            $ba = DB::transaction(function () use ($data, $file, $path) {
+            $ba = DB::transaction(function () use ($data, $file, $pathBaru, $lama) {
+                // Dikunci supaya BA yang sama tidak diganti dua orang sekaligus
+                if ($lama && ! BeritaAcara::lockForUpdate()->find($lama->id)) {
+                    $this->gagalGanti();
+                }
+
                 $ba = BeritaAcara::create([
                     'project_id' => $data['project_id'],
                     'panel_id' => $data['panel_id'] ?? null,
                     'status' => $data['status'],
                     'keterangan' => $data['keterangan'],
-                    'file_path' => $path,
-                    'file_name' => $file->getClientOriginalName(),
+                    'file_path' => $pathBaru ?? $lama->file_path,
+                    'file_name' => $file ? $file->getClientOriginalName() : $lama->file_name,
                     'created_by' => Auth::id(),
                 ]);
 
                 $ba->materials()->sync(array_unique($data['material_ids']));
 
+                $lama?->arsipkan(Auth::id(), $ba->id);
+
                 return $ba;
             });
         } catch (\Throwable $e) {
             // Simpan gagal: file yang sudah terunggah dibersihkan
-            Storage::disk('public')->delete($path);
+            if ($pathBaru) {
+                Storage::disk('public')->delete($pathBaru);
+            }
 
             throw $e;
         }
 
-        $pesan = 'Berita Acara ('.$ba->status.') berhasil disimpan.';
+        $this->catatLog($lama ? 'ubah' : 'tambah', $ba, $lama);
+
+        $pesan = $lama
+            ? 'Berita Acara berhasil di-update. BA lama ada di tab Riwayat.'
+            : 'Berita Acara ('.$ba->status.') berhasil disimpan.';
         $url = url('/berita-acara?ba='.$ba->id);
 
         // Dari modal (fetch): balas JSON, halaman yang membuka modal yang reload / buka detail
@@ -186,12 +218,20 @@ class BeritaAcaraController extends Controller
         return redirect($url)->with('success', $pesan);
     }
 
+    private function gagalGanti(): never
+    {
+        throw ValidationException::withMessages([
+            'ganti_id' => 'BA ini sudah dihapus atau sudah di-update orang lain. Muat ulang halaman.',
+        ]);
+    }
+
     /* ---------- Detail (popup) ---------- */
 
     // Link lama /berita-acara/{id} diarahkan ke daftar dengan popup terbuka
-    public function show(BeritaAcara $beritaAcara): RedirectResponse
+    // (parameter sengaja bukan model supaya BA di Riwayat juga bisa dibuka)
+    public function show(string $beritaAcara): RedirectResponse
     {
-        return redirect('/berita-acara?ba='.$beritaAcara->id);
+        return redirect('/berita-acara?ba='.(int) $beritaAcara);
     }
 
     /* ---------- Print: semua BA sesuai filter, satu BA per halaman kertas ---------- */
@@ -212,26 +252,78 @@ class BeritaAcaraController extends Controller
         ]);
     }
 
-    /* ---------- Hapus (superadmin) ---------- */
+    /* ---------- Hapus (superadmin): BA pindah ke Riwayat, file PDF tetap disimpan ---------- */
 
     public function destroy(BeritaAcara $beritaAcara): RedirectResponse
     {
-        Storage::disk('public')->delete($beritaAcara->file_path);
-        $beritaAcara->delete();
+        DB::transaction(fn () => $beritaAcara->arsipkan(Auth::id()));
 
-        return redirect('/berita-acara')->with('success', 'Berita Acara dihapus.');
+        $this->catatLog('hapus', $beritaAcara);
+
+        return redirect('/berita-acara')->with('success', 'Berita Acara dihapus. BA lama ada di tab Riwayat.');
+    }
+
+    /* ---------- Log Activity ---------- */
+
+    /**
+     * Satu kali simpan / hapus = satu baris log.
+     * tambah: isi BA baru, ubah: hanya yang berbeda dari BA lama, hapus: isi terakhir BA.
+     */
+    private function catatLog(string $aksi, BeritaAcara $ba, ?BeritaAcara $lama = null): void
+    {
+        // Gagal mencatat log tidak boleh menggagalkan simpan / hapus BA
+        rescue(function () use ($aksi, $ba, $lama) {
+            $isi = fn (BeritaAcara $b) => [
+                'Jenis BA' => $b->status,
+                'Material' => $b->materials()->orderBy('item_code')->pluck('item_code')->implode(', '),
+                'Keterangan' => $b->keterangan,
+                'File' => $b->file_name,
+            ];
+
+            $sebelum = match ($aksi) {
+                'ubah' => $isi($lama),
+                'hapus' => $isi($ba),
+                default => [],
+            };
+            $sesudah = $aksi === 'hapus' ? [] : $isi($ba);
+
+            // PDF diganti tapi nama filenya sama: tetap dicatat
+            if ($lama && $lama->file_path !== $ba->file_path && $lama->file_name === $ba->file_name) {
+                $sesudah['File'] .= ' (PDF baru)';
+            }
+
+            $rincian = [];
+            foreach ($sebelum + $sesudah as $label => $_) {
+                $a = $sebelum[$label] ?? null;
+                $b = $sesudah[$label] ?? null;
+
+                if ($a !== $b) {
+                    $rincian[] = ['label' => $label, 'lama' => $a, 'baru' => $b];
+                }
+            }
+
+            ActivityLog::catat(
+                'Berita Acara',
+                ucfirst($aksi), // Tambah / Ubah / Hapus, sama seperti log yang sudah ada
+                'BA Hull '.($ba->project->hull_no ?? '-'),
+                $ba->project_id,
+                $rincian
+            );
+        });
     }
 
     /* ---------- JSON ---------- */
 
     // Material yang bisa dibuatkan BA untuk satu hull, beserta statusnya.
-    // Material Sesuai MTO tidak dikirim karena tidak perlu BA.
+    // Material Sesuai MTO tidak dikirim karena tidak perlu BA, begitu juga yang sudah punya BA aktif.
+    // ?ganti=ID (mode Update): material milik BA itu sendiri tetap dikirim.
     public function materials(Request $request, Project $project): JsonResponse
     {
         $panelId = (int) $request->panel ?: null;
 
         $statusMap = collect($this->hitungStatus($project->id, $panelId))
-            ->filter(fn ($s) => in_array($s['status'], self::BUTUH_BA, true));
+            ->filter(fn ($s) => in_array($s['status'], self::BUTUH_BA, true))
+            ->except($this->materialSudahBa($project->id, $panelId, (int) $request->ganti ?: null));
 
         return response()->json(
             Material::whereIn('id', $statusMap->keys())
@@ -282,6 +374,44 @@ class BeritaAcaraController extends Controller
         return response()->json($list);
     }
 
+    /**
+     * Material yang sudah punya BA, untuk penanda di MTO Breakdown, MTO Plan, dan Request:
+     * [project_id => [material_id => ['code', 'desc', 'status', 'jumlah', 'url']]].
+     * Satu BA -> link membuka popup BA itu; lebih dari satu -> daftar BA hull + material itu.
+     */
+    public static function perMaterial(array $projectIds): array
+    {
+        if ($projectIds === []) {
+            return [];
+        }
+
+        $hasil = [];
+
+        $list = BeritaAcara::with('materials:id,item_code,deskripsi')
+            ->whereIn('project_id', $projectIds)
+            ->latest()
+            ->get();
+
+        foreach ($list as $ba) {
+            foreach ($ba->materials as $m) {
+                $lama = $hasil[$ba->project_id][$m->id] ?? null;
+                $statuses = $lama ? explode(', ', $lama['status']) : [];
+
+                $hasil[$ba->project_id][$m->id] = [
+                    'code' => $m->item_code,
+                    'desc' => $m->deskripsi,
+                    'status' => implode(', ', array_unique([...$statuses, $ba->status])),
+                    'jumlah' => ($lama['jumlah'] ?? 0) + 1,
+                    'url' => $lama
+                        ? url('/berita-acara?'.http_build_query(['project' => $ba->project_id, 'q' => $m->item_code]))
+                        : url('/berita-acara?ba='.$ba->id),
+                ];
+            }
+        }
+
+        return $hasil;
+    }
+
     /* ---------- Filter daftar (dipakai halaman daftar dan Print) ---------- */
 
     private function filterDari(Request $request): array
@@ -293,6 +423,8 @@ class BeritaAcaraController extends Controller
             'panelId' => (int) $request->panel ?: null,
             'status' => in_array($request->status, BeritaAcara::STATUSES, true) ? $request->status : null,
             'q' => trim((string) $request->q),
+            // Tab Riwayat: BA yang sudah dihapus / diganti
+            'riwayat' => $request->tampil === 'riwayat',
         ];
     }
 
@@ -300,6 +432,7 @@ class BeritaAcaraController extends Controller
     {
         return BeritaAcara::query()
             ->with(self::RELASI)
+            ->when($f['riwayat'], fn ($qq) => $qq->onlyTrashed()->latest('deleted_at'))
             ->when($f['lokasiId'], fn ($qq) => $qq->whereHas('project', fn ($p) => $p->where('lokasi_id', $f['lokasiId'])))
             ->when($f['jenisKapalId'], fn ($qq) => $qq->whereHas('project', fn ($p) => $p->where('jenis_kapal_id', $f['jenisKapalId'])))
             ->when($f['projectId'], fn ($qq) => $qq->where('project_id', $f['projectId']))
@@ -318,6 +451,42 @@ class BeritaAcaraController extends Controller
             ->latest();
     }
 
+    /* ---------- Material yang sudah punya BA ---------- */
+
+    /**
+     * ID material satu hull yang sudah punya BA aktif (BA di Riwayat tidak dihitung).
+     * $kecualiBaId: BA yang sedang di-update, materialnya tidak dianggap sudah punya BA.
+     */
+    private function materialSudahBa(int $projectId, ?int $panelId, ?int $kecualiBaId): array
+    {
+        return BeritaAcara::with('materials:id')
+            ->where('project_id', $projectId)
+            // BA tanpa panel berlaku untuk semua panel
+            ->when($panelId, fn ($q) => $q->where(fn ($w) => $w
+                ->whereNull('panel_id')
+                ->orWhere('panel_id', $panelId)))
+            ->when($kecualiBaId, fn ($q) => $q->whereKeyNot($kecualiBaId))
+            ->get()
+            ->flatMap(fn ($ba) => $ba->materials->pluck('id'))
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    // Dicek lagi saat simpan, misalnya kalau orang lain baru saja membuat BA untuk material yang sama
+    private function tolakSudahBa(int $projectId, ?int $panelId, array $materialIds, ?int $kecualiBaId): void
+    {
+        $dobel = array_intersect($materialIds, $this->materialSudahBa($projectId, $panelId, $kecualiBaId));
+
+        if ($dobel !== []) {
+            throw ValidationException::withMessages([
+                'material_ids' => 'Material berikut sudah punya BA: '
+                    .Material::whereIn('id', $dobel)->orderBy('item_code')->pluck('item_code')->implode(', ')
+                    .'. Pakai Update BA kalau mau mengubahnya.',
+            ]);
+        }
+    }
+
     /* ---------- Status material ---------- */
 
     /**
@@ -331,15 +500,16 @@ class BeritaAcaraController extends Controller
         $revisions = MtoRevision::where('project_id', $projectId)
             ->tipe($panelId ? MtoRevision::BREAKDOWN : MtoRevision::ACTUAL)
             ->orderBy('revisi')
-            ->get(['id', 'revisi', 'is_active']);
+            ->get(['id', 'jenis_mto_id', 'revisi', 'is_active']);
 
-        $revision = $revisions->firstWhere('is_active', true) ?? $revisions->last();
+        // Satu revisi aktif per jenis MTO, semuanya dijumlahkan
+        $berlaku = MtoRevision::berlaku($revisions);
 
-        if (! $revision) {
+        if ($berlaku->isEmpty()) {
             return [];
         }
 
-        $mto = MtoItem::where('mto_revision_id', $revision->id)
+        $mto = MtoItem::whereIn('mto_revision_id', $berlaku->pluck('id'))
             ->when($panelId, fn ($q) => $q->where('panel_id', $panelId))
             ->groupBy('material_id')
             ->selectRaw('material_id, SUM(qty_mto) as total')

@@ -61,7 +61,9 @@ class DashboardController extends Controller
             ->selectRaw('mto_revision_id, material_id, SUM(qty_mto) as total')
             ->get()
             ->each(function ($r) use (&$mto, $revProject) {
-                $mto[$revProject[$r->mto_revision_id]][$r->material_id] = (float) $r->total;
+                // Satu hull bisa punya beberapa MTO aktif (satu per jenis), jadi dijumlahkan
+                $pid = $revProject[$r->mto_revision_id];
+                $mto[$pid][$r->material_id] = ($mto[$pid][$r->material_id] ?? 0) + (float) $r->total;
             });
 
         // Request per hull, material, panel (opsional dibatasi tanggal)

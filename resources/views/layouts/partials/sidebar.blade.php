@@ -39,7 +39,6 @@
                     ['User', '/users', 'bi-people', ['superadmin']],
                 ],
             ],
-            ['Log Aktivitas', '/activity-logs', 'bi-clock-history', ['superadmin']],
         ],
     ];
 

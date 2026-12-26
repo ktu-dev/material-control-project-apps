@@ -20,6 +20,37 @@ class SisaMtoController extends Controller
 
     public function index(Request $request): View
     {
+        $d = $this->data($request);
+
+        $page = max(1, (int) $request->page);
+        $list = new LengthAwarePaginator(
+            $d['rows']->forPage($page, self::PER_HALAMAN)->values(),
+            $d['rows']->count(),
+            self::PER_HALAMAN,
+            $page,
+            ['path' => $request->url(), 'query' => $request->query()]
+        );
+
+        return view('sisa-mto.index', $d + ['list' => $list, 'statuses' => self::STATUSES]);
+    }
+
+    /* ---------- Print (ikut filter di halaman, tanpa paginasi) ---------- */
+
+    public function print(Request $request): View
+    {
+        $d = $this->data($request);
+
+        return view('sisa-mto.print', $d + [
+            'lokasiNama' => $d['lokasiId'] ? $d['lokasis']->firstWhere('id', $d['lokasiId'])?->nama_lokasi : null,
+            'hullNama' => $d['projects']->whereIn('id', $d['hullIds'])->pluck('hull_no')->implode(', '),
+        ]);
+    }
+
+    /**
+     * Data bersama untuk halaman dan print, supaya angkanya selalu sama.
+     */
+    private function data(Request $request): array
+    {
         $lokasiId = (int) $request->lokasi ?: null;
         $q = trim((string) $request->q);
         $status = in_array($request->status, self::STATUSES, true) ? $request->status : null;
@@ -121,30 +152,19 @@ class SisaMtoController extends Controller
             'KURANG' => $all->where('status', 'KURANG')->count(),
         ];
 
-        $filtered = $all
+        $rows = $all
             ->when($status, fn ($c) => $c->where('status', $status))
             ->when($q !== '', fn ($c) => $c->filter(fn ($r) => stripos($r->item_code, $q) !== false
                 || stripos($r->deskripsi, $q) !== false))
             ->sortBy([['lokasi', 'asc'], ['item_code', 'asc']])
             ->values();
 
-        $page = max(1, (int) $request->page);
-        $list = new LengthAwarePaginator(
-            $filtered->forPage($page, self::PER_HALAMAN)->values(),
-            $filtered->count(),
-            self::PER_HALAMAN,
-            $page,
-            ['path' => $request->url(), 'query' => $request->query()]
-        );
-
         // Hull yang belum punya MTO Plan aktif (tidak ikut dihitung)
         $tanpaMto = $scope->reject(fn ($p) => $hullAktif->contains($p->id))->pluck('hull_no')->values();
 
-        $statuses = self::STATUSES;
-
-        return view('sisa-mto.index', compact(
-            'lokasis', 'lokasiId', 'projects', 'hullIds', 'q', 'status', 'statuses',
-            'list', 'counts', 'tanpaMto'
-        ));
+        return compact(
+            'lokasis', 'lokasiId', 'projects', 'hullIds', 'q', 'status',
+            'rows', 'counts', 'tanpaMto'
+        );
     }
 }

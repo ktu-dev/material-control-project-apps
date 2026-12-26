@@ -7,6 +7,7 @@ use App\Http\Controllers\BreakdownController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\JenisKapalController;
 use App\Http\Controllers\JenisMtoController;
+use App\Http\Controllers\LogActivityController;
 use App\Http\Controllers\LokasiController;
 use App\Http\Controllers\MaterialController;
 use App\Http\Controllers\MaterialRequestController;
@@ -53,6 +54,10 @@ Route::middleware('auth')->group(function () {
 
     // Sisa MTO
     Route::get('/sisa-mto', [SisaMtoController::class, 'index']);
+    Route::get('/sisa-mto/print', [SisaMtoController::class, 'print']);
+
+    // Isi popup Log Activity
+    Route::get('/log-activity', [LogActivityController::class, 'index']);
 
     // Urutan penting: /print-banyak, /create, dan route JSON harus sebelum /{beritaAcara}
     Route::get('/berita-acara/print-banyak', [BeritaAcaraController::class, 'printBanyak']);
